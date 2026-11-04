@@ -8,7 +8,9 @@ import { sendEmail } from '../services/emailService';
 import ReactPlayer from 'react-player';
 import { logEvent, AnalyticsEvent } from '../services/analyticsService';
 
-const Player = ReactPlayer as any;
+// Typed on purpose (no `any` cast): react-player 3 takes the link in `src`, and the old `url` prop is silently ignored,
+// which renders an empty video element. The compiler now catches that.
+const Player = ReactPlayer;
 import { 
   ChevronLeft, 
   ChevronRight, 
@@ -78,6 +80,10 @@ export const LessonViewer = () => {
   const currentModule = course?.curriculum?.[mIdx];
   const currentLesson = currentModule?.topics?.[lIdx];
   const lessonId = `${mIdx}_${lIdx}`;
+
+  // A video that cannot be embedded (blocked network, embedding turned off by the owner) shows a fallback link.
+  const [playerError, setPlayerError] = useState(false);
+  useEffect(() => setPlayerError(false), [lessonId]);
 
   useEffect(() => {
     if (!user || !courseId) return;
@@ -394,12 +400,28 @@ export const LessonViewer = () => {
             {!isActivity && (
             <div className="aspect-video bg-slate-900 rounded-3xl mb-10 overflow-hidden shadow-2xl relative">
               {currentLesson?.videoUrl ? (
+                playerError ? (
+                  <div className="w-full h-full flex flex-col items-center justify-center bg-slate-800 p-6 text-center" role="alert" data-testid="video-error">
+                    <p className="text-lg font-bold text-white">This video could not be played here.</p>
+                    <p className="mt-2 max-w-md text-sm text-slate-200">
+                      It may be blocked by your network or browser, or the video owner has turned off embedding.
+                    </p>
+                    <a
+                      href={currentLesson.videoUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="mt-5 rounded-full bg-white px-6 py-2.5 text-sm font-bold text-slate-900 hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+                    >
+                      Watch it on YouTube
+                    </a>
+                  </div>
+                ) : (
                 <Player
                   ref={playerRef}
-                  url={currentLesson.videoUrl}
-                  width="100%"
-                  height="100%"
+                  src={currentLesson.videoUrl}
+                  style={{ width: '100%', height: '100%' }}
                   controls
+                  onError={() => setPlayerError(true)}
                   onPlay={() => logEvent(AnalyticsEvent.VIDEO_PLAY, { courseId, lessonId, videoUrl: currentLesson.videoUrl })}
                   onPause={() => logEvent(AnalyticsEvent.VIDEO_PAUSE, { courseId, lessonId, videoUrl: currentLesson.videoUrl })}
                   onEnded={() => {
@@ -407,6 +429,7 @@ export const LessonViewer = () => {
                     handleMarkComplete();
                   }}
                 />
+                )
               ) : (
                 <div className="w-full h-full flex flex-col items-center justify-center relative group bg-slate-800">
                   <div className="absolute inset-0 bg-gradient-to-t from-slate-900/60 to-transparent" />
