@@ -15,11 +15,15 @@ import {
 } from 'lucide-react';
 import { Button } from './ui/Button';
 import { motion } from 'motion/react';
+import { downloadCertificatePdf } from '../lib/certificatePdf';
+import { linkedInAddToProfileUrl } from '../lib/linkedin';
 
 export const Certificate = () => {
   const { certificateId } = useParams<{ certificateId: string }>();
   const [certificate, setCertificate] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [pdfBusy, setPdfBusy] = useState(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
 
   useEffect(() => {
     const fetchCertificate = async () => {
@@ -64,6 +68,41 @@ export const Certificate = () => {
     );
   }
 
+  const issuedAt: Date | null = certificate.issuedAt?.toDate?.() ?? null;
+  // The public page where anyone can check this certificate (see /verify/:certificateId).
+  const verifyUrl = `${window.location.origin}/verify/${certificate.certificateId}`;
+
+  const downloadPdf = async () => {
+    setPdfError(null);
+    setPdfBusy(true);
+    try {
+      await downloadCertificatePdf({
+        name: certificate.userName,
+        courseTitle: certificate.courseTitle,
+        issuedLabel: issuedAt ? issuedAt.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : '',
+        certificateId: certificate.certificateId,
+        verifyUrl,
+      });
+    } catch (err) {
+      console.error('Certificate PDF failed:', err);
+      setPdfError('We could not create the PDF. Please try again.');
+    } finally {
+      setPdfBusy(false);
+    }
+  };
+
+  // Opens LinkedIn's "Add certification" form pre-filled. The person reviews and saves it on LinkedIn themselves.
+  const addToLinkedIn = () => {
+    const url = linkedInAddToProfileUrl({
+      name: certificate.courseTitle,
+      organizationName: 'MyLearningLaunchpad AI Leadership Academy',
+      issuedAt,
+      certificateId: certificate.certificateId,
+      certificateUrl: verifyUrl,
+    });
+    window.open(url, '_blank', 'noopener,noreferrer');
+  };
+
   return (
     <div className="min-h-screen bg-slate-50 pt-32 pb-20 px-6">
       <div className="max-w-5xl mx-auto">
@@ -76,16 +115,19 @@ export const Certificate = () => {
             <h1 className="text-3xl font-bold text-slate-900">Course Certificate</h1>
           </div>
           <div className="flex items-center gap-4">
-            <Button variant="outline" className="rounded-full">
-              <Download className="w-4 h-4 mr-2" />
+            <Button variant="outline" className="rounded-full" onClick={downloadPdf} disabled={pdfBusy}>
+              {pdfBusy ? <Loader2 className="w-4 h-4 mr-2 animate-spin" aria-hidden="true" /> : <Download className="w-4 h-4 mr-2" aria-hidden="true" />}
               Download PDF
             </Button>
-            <Button className="rounded-full bg-blue-900 shadow-lg shadow-blue-900/20">
-              <Share2 className="w-4 h-4 mr-2" />
-              Share on LinkedIn
+            <Button className="rounded-full bg-blue-900 shadow-lg shadow-blue-900/20" onClick={addToLinkedIn}>
+              <Share2 className="w-4 h-4 mr-2" aria-hidden="true" />
+              Add to LinkedIn
             </Button>
           </div>
         </div>
+        {pdfError && (
+          <p role="alert" className="-mt-8 mb-8 rounded-xl bg-red-50 p-3 text-sm text-red-900">{pdfError}</p>
+        )}
 
         {/* Certificate Card */}
         <motion.div
@@ -163,7 +205,10 @@ export const Certificate = () => {
               <ShieldCheck className="w-4 h-4" />
               <span className="text-[10px] font-bold uppercase tracking-widest">Verified Digital Credential</span>
             </div>
-            <p className="text-[10px] text-slate-300">Verify this certificate at mylearninglaunchpad.com/verify/{certificate.certificateId}</p>
+            <p className="text-[11px] text-slate-500">
+              Anyone can verify this certificate at{' '}
+              <a href={verifyUrl} className="font-semibold text-blue-900 underline break-all">{verifyUrl.replace(/^https?:\/\//, '')}</a>
+            </p>
           </div>
         </motion.div>
       </div>

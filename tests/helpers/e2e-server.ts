@@ -27,6 +27,7 @@ process.env.SITE_URL = "http://localhost:5176";
 
 const { handleCourseAdminOp, syncCourseList } = await import("../../api/_lib/course-admin.ts");
 const { courses } = await import("../../src/data/courses.ts");
+const { lookupCertificate } = await import("../../api/_lib/certificate.ts");
 const webinarLib = await import("../../api/_lib/webinar.ts");
 const webinarAdmin = await import("../../api/_lib/webinar-admin.ts");
 const resendMock = installResendMock();
@@ -307,6 +308,10 @@ app.all("/api/admin", async (req, res) => {
   }
 });
 
+app.get("/api/verify-certificate", async (req, res) => {
+  const out = await lookupCertificate(db, req.query.id);
+  send(res, out.status, out.body);
+});
 app.get("/api/config-check", (_req, res) => send(res, 200, { ok: true, checks: {} }));
 app.post("/api/send-email", (req, res) => { mail.push({ to: req.body?.to, subject: req.body?.subject }); send(res, 200, { ok: true }); });
 

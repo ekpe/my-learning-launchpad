@@ -24,6 +24,7 @@ import { QuizViewer } from './components/QuizViewer';
 import { InstructorDashboard } from './components/InstructorDashboard';
 import { AdminDashboard } from './components/AdminDashboard';
 import { Certificate } from './components/Certificate';
+import { VerifyCertificate } from './components/VerifyCertificate';
 import { WebinarPage } from './components/webinar/WebinarPage';
 import { WebinarThankYou } from './components/webinar/WebinarThankYou';
 import { PrivacyPolicy } from './components/PrivacyPolicy';
@@ -273,6 +274,7 @@ export default function App() {
               <Route path="/webinar" element={<WebinarPage />} />
               <Route path="/webinar/thank-you" element={<WebinarThankYou />} />
               <Route path="/privacy" element={<PrivacyPolicy />} />
+              <Route path="/verify/:certificateId" element={<VerifyCertificate />} />
               <Route path="/course/:id" element={<CourseDetail />} />
               <Route path="/payment-success" element={<PaymentSuccess />} />
               
