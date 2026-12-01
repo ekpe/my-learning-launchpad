@@ -1,7 +1,8 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import Stripe from "stripe";
-import { auth, db, FieldValue, adminInitError } from "./_lib/firebase-admin.js";
+import { auth, db, adminInitError } from "./_lib/firebase-admin.js";
 import { handleOptions } from "./_lib/cors.js";
+import { grantPaidEnrollment, isSafeId } from "./_lib/paid-enrollment.js";
 
 /**
  * Confirms a Stripe checkout session actually belongs to the caller and was
@@ -58,20 +59,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(403).json({ error: "This checkout session does not belong to you" });
     }
 
-    const enrollmentId = `${userId}_${courseId}`;
-    await db.collection("enrollments").doc(enrollmentId).set(
-      {
-        userId,
-        courseId,
-        status: "ENROLLED",
-        enrolledAt: FieldValue.serverTimestamp(),
-        progress: 0,
-        paymentId: session.id,
-      },
-      { merge: true }
-    );
+    if (!isSafeId(userId) || !isSafeId(courseId)) {
+      return res.status(400).json({ error: "Session has invalid courseId/userId metadata" });
+    }
 
-    res.json({ success: true, courseId, status: "ENROLLED" });
+    // Safe to run again: an existing enrolment (and its progress) is left alone.
+    const { created } = await grantPaidEnrollment(db, { userId, courseId, sessionId: session.id });
+
+    res.json({ success: true, courseId, status: "ENROLLED", alreadyEnrolled: !created });
   } catch (err: any) {
     console.error("[verify-enrollment] error:", err.message);
     res.status(500).json({ error: err.message });

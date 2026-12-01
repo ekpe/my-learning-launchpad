@@ -1,6 +1,7 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import Stripe from "stripe";
-import { db, FieldValue } from "./_lib/firebase-admin.js";
+import { db } from "./_lib/firebase-admin.js";
+import { grantPaidEnrollment, isSafeId } from "./_lib/paid-enrollment.js";
 
 /**
  * IMPORTANT: Vercel must forward the raw request body for signature verification.
@@ -49,23 +50,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const session = event.data.object as Stripe.Checkout.Session;
     const { courseId, userId } = session.metadata || {};
 
-    if (courseId && userId && session.payment_status === "paid") {
+    if (isSafeId(courseId) && isSafeId(userId) && session.payment_status === "paid") {
       try {
-        await db
-          .collection("enrollments")
-          .doc(`${userId}_${courseId}`)
-          .set(
-            {
-              userId,
-              courseId,
-              status: "ENROLLED",
-              enrolledAt: FieldValue.serverTimestamp(),
-              progress: 0,
-              paymentId: session.id,
-            },
-            { merge: true }
-          );
-        console.log(`[Webhook] Enrollment created: user=${userId} course=${courseId}`);
+        // Stripe retries and the success page can both get here after the learner has started; never reset them.
+        const { created } = await grantPaidEnrollment(db, { userId, courseId, sessionId: session.id });
+        console.log(`[Webhook] Enrollment ${created ? "created" : "already existed"}: user=${userId} course=${courseId}`);
       } catch (err: any) {
         console.error("[Webhook] Failed to create enrollment:", err.message);
         // Return 500 so Stripe will retry

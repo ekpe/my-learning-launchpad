@@ -2,6 +2,7 @@ import type { VercelRequest, VercelResponse } from "@vercel/node";
 import Stripe from "stripe";
 import { db, adminInitError } from "./_lib/firebase-admin.js";
 import { handleOptions } from "./_lib/cors.js";
+import { planCheckout } from "./_lib/paid-enrollment.js";
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (handleOptions(req, res)) return;
@@ -13,28 +14,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(503).json({ error: "Server configuration error", details: adminInitError });
   }
 
-  const { courseId, userId } = req.body;
-  if (!courseId || !userId) {
-    return res.status(400).json({ error: "Missing required fields" });
-  }
+  const { courseId, userId } = req.body || {};
 
   try {
-    // Price and title come from Firestore, never from the client — trusting
-    // a client-supplied price would let anyone check out for any amount.
-    const courseSnap = await db.collection("courses").doc(courseId).get();
-    if (!courseSnap.exists) {
-      return res.status(404).json({ error: "Course not found" });
-    }
-    const course = courseSnap.data()!;
-
-    if (course.isFree) {
-      return res.status(400).json({ error: "This course is free — enroll directly, no checkout needed" });
-    }
-
-    const price = Number(course.price);
-    if (!Number.isFinite(price) || price <= 0) {
-      return res.status(500).json({ error: "Course does not have a valid price configured" });
-    }
+    // Price and title come from Firestore, never from the client — trusting a client-supplied price would let
+    // anyone check out for any amount. A learner who is already enrolled is refused here, before any charge.
+    const plan = await planCheckout(db, courseId, userId);
+    if (plan.ok === false) return res.status(plan.status).json(plan.body);
 
     const stripe = new Stripe(secretKey);
     const origin = req.headers.origin || process.env.APP_URL || "";
@@ -44,8 +30,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         {
           price_data: {
             currency: "usd",
-            product_data: { name: course.title || "Course" },
-            unit_amount: Math.round(price * 100),
+            product_data: { name: plan.title },
+            unit_amount: plan.unitAmount,
           },
           quantity: 1,
         },

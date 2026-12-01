@@ -44,8 +44,20 @@ export const PaymentSuccess = () => {
             isFree: false
           });
 
-          // Send enrollment email
-          if (user.email) {
+          // Send the welcome email once per payment, even if this page is opened again.
+          const sentKey = `welcomeSent:${sessionId}`;
+          let alreadySent = false;
+          try {
+            alreadySent = localStorage.getItem(sentKey) === '1';
+          } catch {
+            /* storage unavailable: fall through and send */
+          }
+          if (user.email && !alreadySent) {
+            try {
+              localStorage.setItem(sentKey, '1');
+            } catch {
+              /* ignore */
+            }
             await sendEmail({
               context: 'self',
               to: user.email,

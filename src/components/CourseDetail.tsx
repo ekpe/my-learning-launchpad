@@ -95,6 +95,11 @@ export const CourseDetail = () => {
         });
 
         const session = await response.json();
+        if (response.status === 409 && session.code === 'ALREADY_ENROLLED') {
+          // Paid already (for example in another tab): go to the course, do not charge again.
+          navigate(`/course/${id}/lesson/0/0`);
+          return;
+        }
         if (session.error) throw new Error(session.error);
 
         if (session.url) {
