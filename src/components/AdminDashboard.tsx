@@ -44,6 +44,7 @@ import { WebinarAdmin } from './admin/WebinarAdmin';
 import { CurriculumEditor } from './admin/CurriculumEditor';
 import { LaunchReadiness } from './admin/LaunchReadiness';
 import { CourseDetailsEditor } from './admin/CourseDetailsEditor';
+import { isOpenForEnrolment } from '../../api/_lib/course-sales';
 import { UserProfile, Enrollment, Course } from '../types';
 
 import { 
@@ -448,6 +449,24 @@ export const AdminDashboard: React.FC = () => {
 
   /** Launch-gated courses are edited as a draft and only reach learners through an explicit publish. */
   const isGated = (courseId: string) => !!staticCourses.find((c) => c.id === courseId)?.launchGate;
+
+  const handleToggleSales = async (course: Course) => {
+    const open = !isOpenForEnrolment(course);
+    const question = open
+      ? `Open "${course.title}" for purchase? Visitors will be able to pay for it straight away.`
+      : `Mark "${course.title}" as Coming soon? New purchases stop; enrolled learners keep access.`;
+    if (!window.confirm(question)) return;
+    setSyncing(true);
+    setStatus(null);
+    try {
+      await adminFetch('course-sales-save', { method: 'POST', body: JSON.stringify({ courseId: course.id, open }) });
+      setStatus({ type: 'success', message: open ? 'The course is now open for purchase.' : 'The course is now marked Coming soon.' });
+    } catch (error: any) {
+      setStatus({ type: 'error', message: error.message || 'Could not change the sales status.' });
+    } finally {
+      setSyncing(false);
+    }
+  };
 
   const adminFetch = async (resource: string, init?: RequestInit, extraQuery = '') => {
     const idToken = await auth.currentUser?.getIdToken();
@@ -1069,6 +1088,17 @@ export const AdminDashboard: React.FC = () => {
                       </td>
                       <td className="px-6 py-4 text-right">
                         <div className="flex items-center justify-end gap-2">
+                          {!course.isFree && (
+                            <button
+                              onClick={() => handleToggleSales(course)}
+                              disabled={syncing}
+                              className={`rounded-full px-3 py-1 text-xs font-bold whitespace-nowrap disabled:opacity-50 ${isOpenForEnrolment(course) ? 'bg-green-100 text-green-800 hover:bg-green-200' : 'bg-amber-100 text-amber-900 hover:bg-amber-200'}`}
+                              title={isOpenForEnrolment(course) ? 'On sale. Click to mark as Coming soon.' : 'Coming soon. Click to open for purchase.'}
+                              aria-label={`${isOpenForEnrolment(course) ? 'Mark as Coming soon' : 'Open for purchase'}: ${course.title}`}
+                            >
+                              {isOpenForEnrolment(course) ? 'On sale' : 'Coming soon'}
+                            </button>
+                          )}
                           <button
                             onClick={() => setEditingDetails(course)}
                             className="p-2 text-slate-400 hover:text-blue-600 transition-colors"

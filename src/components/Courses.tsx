@@ -8,6 +8,7 @@ import { db } from '../firebase';
 import { collection, onSnapshot } from 'firebase/firestore';
 import { Course } from '../types';
 import { publicStaticCourses } from '../hooks/useLiveCourses';
+import { isOpenForEnrolment } from '../../api/_lib/course-sales';
 
 interface CourseCardProps {
   id: string;
@@ -18,12 +19,13 @@ interface CourseCardProps {
   audience: string;
   image: string;
   isFree?: boolean;
+  comingSoon?: boolean;
   featured?: boolean;
   subtitle?: string;
   trackLabel?: string;
 }
 
-const CourseCard: React.FC<CourseCardProps> = ({ id, title, description, duration, format, audience, image, isFree, featured, subtitle, trackLabel }) => {
+const CourseCard: React.FC<CourseCardProps> = ({ id, title, description, duration, format, audience, image, isFree, comingSoon, featured, subtitle, trackLabel }) => {
   return (
     <motion.div 
       whileHover={{ y: -5 }}
@@ -32,6 +34,11 @@ const CourseCard: React.FC<CourseCardProps> = ({ id, title, description, duratio
       {isFree && (
         <div className="absolute top-4 right-4 z-10 bg-green-600 text-white px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider shadow-lg">
           Free Course
+        </div>
+      )}
+      {comingSoon && (
+        <div className="absolute top-4 right-4 z-10 bg-amber-300 text-slate-900 px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider shadow-lg">
+          Coming soon
         </div>
       )}
       <div className={`${featured ? 'md:w-2/5 h-64 md:h-auto' : 'h-48'} overflow-hidden relative`}>
@@ -183,6 +190,7 @@ export const Courses = () => {
                   audience={displayCourses[0].audience}
                   image={displayCourses[0].image}
                   isFree={displayCourses[0].isFree}
+                  comingSoon={!isOpenForEnrolment(displayCourses[0])}
                   featured={true}
                 />
               </div>
@@ -203,6 +211,7 @@ export const Courses = () => {
                   audience={course.audience}
                   image={course.image}
                   isFree={course.isFree}
+                  comingSoon={!isOpenForEnrolment(course)}
                 />
               ))}
             </div>

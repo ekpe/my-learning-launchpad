@@ -67,6 +67,8 @@ export interface Course {
   image: string;
   isFree?: boolean;
   price?: number;
+  /** Paid courses only: false = "Coming soon". Unset falls back to the rule in api/_lib/course-sales.ts. */
+  salesOpen?: boolean;
   order?: number;
   /** Replaces the default "Executive Track" label on cards and the detail page. */
   trackLabel?: string;

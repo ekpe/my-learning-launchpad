@@ -1,4 +1,5 @@
 import { FieldValue } from "./firebase-admin.js";
+import { isOpenForEnrolment } from "./course-sales.js";
 
 /** Ids become Firestore document ids, so keep them to a plain, slash-free shape. */
 const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
@@ -73,6 +74,15 @@ export async function planCheckout(db: DbLike, courseId: unknown, userId: unknow
       ok: false,
       status: 409,
       body: { error: "You are already enrolled in this course.", code: "ALREADY_ENROLLED" },
+    };
+  }
+
+  // Checked after "already enrolled", so a learner who has the course is sent to it rather than told to wait.
+  if (!isOpenForEnrolment({ ...course, id: courseId })) {
+    return {
+      ok: false,
+      status: 409,
+      body: { error: "This course is coming soon and cannot be purchased yet.", code: "COMING_SOON" },
     };
   }
 

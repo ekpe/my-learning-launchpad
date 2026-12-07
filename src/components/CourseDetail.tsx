@@ -15,6 +15,7 @@ import { nextRequiredKey, resolveTrack } from '../lib/courseProgress';
 import { resolveCourse } from '../hooks/useLiveCourses';
 import { logEvent, AnalyticsEvent } from '../services/analyticsService';
 import { courseDuration, moduleDuration } from '../lib/courseDuration';
+import { isOpenForEnrolment } from '../../api/_lib/course-sales';
 
 export const CourseDetail = () => {
   const { id } = useParams<{ id: string }>();
@@ -98,6 +99,10 @@ export const CourseDetail = () => {
         if (response.status === 409 && session.code === 'ALREADY_ENROLLED') {
           // Paid already (for example in another tab): go to the course, do not charge again.
           navigate(`/course/${id}/lesson/0/0`);
+          return;
+        }
+        if (response.status === 409 && session.code === 'COMING_SOON') {
+          alert(session.error);
           return;
         }
         if (session.error) throw new Error(session.error);
@@ -268,6 +273,9 @@ export const CourseDetail = () => {
                     <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-50 border border-blue-100 text-blue-900 text-xs font-semibold uppercase tracking-wider">
                       {course.trackLabel || (course.isFree ? 'Free Course' : 'Executive Track')}
                     </span>
+                    {!isOpenForEnrolment(course) && !enrollment && (
+                      <span className="inline-flex items-center px-3 py-1 rounded-full bg-amber-300 text-slate-900 text-xs font-semibold uppercase tracking-wider">Coming soon</span>
+                    )}
                     {course.trackLabel && course.isFree && (
                       <span className="inline-flex items-center px-3 py-1 rounded-full bg-green-700 text-white text-xs font-semibold uppercase tracking-wider">Free Course</span>
                     )}
@@ -364,6 +372,13 @@ export const CourseDetail = () => {
                           <Button size="lg" variant="outline" className="rounded-full px-10">Go to Dashboard</Button>
                         </Link>
                       </>
+                    ) : !isOpenForEnrolment(course) ? (
+                      <div className="flex flex-col gap-2">
+                        <Button size="lg" className="rounded-full px-10 font-bold" disabled>
+                          Coming soon
+                        </Button>
+                        <p className="text-sm text-slate-600">Enrollment for this course is not open yet.</p>
+                      </div>
                     ) : (
                       <Button 
                         size="lg" 

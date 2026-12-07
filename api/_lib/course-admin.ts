@@ -183,6 +183,26 @@ export async function saveDraftCurriculum(db: Db, body: any, stamp: Stamp): Prom
  *    course, the draft is updated too so a later publish cannot silently undo the edit.
  *  - target "draft": for a launch-gated course that is not published yet; visitors see it only after publish.
  */
+/**
+ * Opens or closes a paid course for purchase ("Coming soon"). Touches only `salesOpen`; enrolled learners keep
+ * their access either way.
+ */
+export async function saveCourseSales(
+  db: Db,
+  body: { courseId?: unknown; open?: unknown },
+  stamp: Stamp,
+): Promise<OpResult> {
+  const { courseId, open } = body ?? {};
+  if (!courseId || typeof courseId !== "string" || courseId.includes("/")) return { status: 400, body: { error: "courseId is required" } };
+  if (typeof open !== "boolean") return { status: 400, body: { error: "open must be true or false" } };
+  const ref = db.collection("courses").doc(courseId);
+  const snap = await ref.get();
+  if (!snap.exists) return { status: 404, body: { error: "This course is not in the database yet." } };
+  if (snap.data()?.isFree) return { status: 400, body: { error: "Free courses are always open." } };
+  await ref.set({ salesOpen: open, updatedAt: stamp() }, { merge: true });
+  return { status: 200, body: { ok: true, courseId, salesOpen: open } };
+}
+
 export async function saveCourseDetails(
   db: Db,
   body: { courseId?: string; target?: string; fields?: unknown },
@@ -500,6 +520,7 @@ export async function handleCourseAdminOp(
   const q = req.query ?? {};
   if (method === "GET" && resource === "course-draft-get") return getDraft(db, String(q.courseId ?? ""));
   if (method === "GET" && resource === "course-readiness") return courseReadiness(db, { courseId: q.courseId && String(q.courseId), verify: q.verify && String(q.verify) }, deps.fetch);
+  if (method === "POST" && resource === "course-sales-save") return saveCourseSales(db, req.body, stamp);
   if (method === "POST" && resource === "course-details-save") return saveCourseDetails(db, req.body, stamp, { now: deps.now });
   if (method === "POST" && resource === "course-draft-save") return saveDraftCurriculum(db, req.body, stamp);
   if (method === "POST" && resource === "course-publish") return publishCourse(db, req.body, stamp, { now: deps.now });
