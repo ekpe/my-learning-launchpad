@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertCircle, CheckCircle2, Download, Loader2, RefreshCw } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Download, Loader2, Plus, RefreshCw, Star, UserPlus } from 'lucide-react';
 import { auth } from '../../firebase';
 import { Button } from '../ui/Button';
 import { DEFAULT_AGENDA, DEFAULT_EVENT_ID, DEFAULT_SUBTITLE, DEFAULT_TITLE } from '../../config/webinar';
@@ -42,9 +42,62 @@ async function api(resource: string, opts: { method?: 'GET' | 'POST'; body?: Jso
   } catch {
     throw new Error(`Server error ${res.status}: ${text.slice(0, 160)}`);
   }
-  if (!res.ok) throw new Error(data.error ?? `Request failed (${res.status})`);
+  if (!res.ok) throw Object.assign(new Error(data.error ?? `Request failed (${res.status})`), { data });
   return data;
 }
+
+type Approval = 'draft' | 'pending' | 'approved' | 'declined';
+interface EventRow {
+  id: string;
+  title: string;
+  startsAt: string | null;
+  timezone: string;
+  registrationStatus: string;
+  webinarStatus: string;
+  approval: Approval;
+  reviewNote: string;
+  ownerId: string | null;
+  ownerName: string;
+  hostName: string;
+}
+
+const APPROVAL_LABEL: Record<Approval, string> = {
+  draft: 'Draft (private)',
+  pending: 'Waiting for approval',
+  approved: 'Live',
+  declined: 'Changes needed',
+};
+const APPROVAL_STYLE: Record<Approval, string> = {
+  draft: 'bg-slate-100 text-slate-800',
+  pending: 'bg-amber-100 text-amber-900',
+  approved: 'bg-green-100 text-green-800',
+  declined: 'bg-red-100 text-red-900',
+};
+
+const blankForm = (isAdmin: boolean) => ({
+  title: isAdmin ? DEFAULT_TITLE : '',
+  subtitle: isAdmin ? DEFAULT_SUBTITLE : '',
+  localStart: '',
+  timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+  durationMinutes: 60,
+  registrationStatus: 'waitlist',
+  webinarStatus: 'scheduled',
+  replayAvailable: false,
+  capacity: '',
+  agendaText: isAdmin ? DEFAULT_AGENDA.map((a) => `${a.time} | ${a.title}`).join('\n') : '',
+  hostName: '',
+  hostTitle: '',
+  hostBio: '',
+  hostPhoto: '',
+  about: '',
+  outcomesText: '',
+  meetUrl: '',
+  replayUrl: '',
+  worksheetUrl: '',
+  calendarEventId: '',
+});
+
+const slug = (t: string) => t.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50);
 
 /** Runs a cursor-paged admin operation until the server reports it is done. */
 async function runBatches(resource: string, body: Json, onProgress: (totals: Json) => void): Promise<Json> {
@@ -66,34 +119,31 @@ const csvCell = (v: unknown): string => {
   return `"${s.replace(/"/g, '""')}"`;
 };
 
-export const WebinarAdmin = () => {
-  const [eventId, setEventId] = useState(DEFAULT_EVENT_ID);
+export const WebinarAdmin = ({ role = 'ADMIN' }: { role?: 'ADMIN' | 'INSTRUCTOR' }) => {
+  const isAdmin = role === 'ADMIN';
+  const [eventId, setEventId] = useState(isAdmin ? DEFAULT_EVENT_ID : '');
+  // A webinar the person has started but not saved yet: its id is theirs to choose, and loading must not wipe the form.
+  const [isNewLocal, setIsNewLocal] = useState(false);
+  const [idSuffix, setIdSuffix] = useState('');
+  const [idIsAuto, setIdIsAuto] = useState(false);
+  const [events, setEvents] = useState<EventRow[]>([]);
+  const [featuredId, setFeaturedId] = useState<string | null>(null);
+  const [approval, setApproval] = useState<Approval>('approved');
+  const [reviewNote, setReviewNote] = useState('');
+  const [declineNote, setDeclineNote] = useState('');
+  const [problems, setProblems] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [exists, setExists] = useState(true);
   const [registrants, setRegistrants] = useState<Registrant[]>([]);
 
-  const [f, setF] = useState({
-    title: DEFAULT_TITLE,
-    subtitle: DEFAULT_SUBTITLE,
-    localStart: '',
-    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
-    durationMinutes: 60,
-    registrationStatus: 'waitlist',
-    webinarStatus: 'scheduled',
-    replayAvailable: false,
-    capacity: '',
-    agendaText: DEFAULT_AGENDA.map((a) => `${a.time} | ${a.title}`).join('\n'),
-    meetUrl: '',
-    replayUrl: '',
-    worksheetUrl: '',
-    calendarEventId: '',
-  });
+  const [f, setF] = useState(() => blankForm(isAdmin));
   const [dirty, setDirty] = useState(false);
   const update = (patch: Partial<typeof f>) => {
     setF((p) => ({ ...p, ...patch }));
     setDirty(true);
+    if (isNewLocal && idIsAuto && typeof patch.title === 'string') setEventId(`${slug(patch.title) || 'webinar'}-${idSuffix}`);
   };
 
   const [template, setTemplate] = useState('followup-thanks');
@@ -110,17 +160,46 @@ export const WebinarAdmin = () => {
   const [attendedText, setAttendedText] = useState('');
   const [progress, setProgress] = useState<string>('');
 
+  const loadList = useCallback(async () => {
+    try {
+      const data = await api('webinar-list');
+      setEvents(data.events ?? []);
+      setFeaturedId(data.featuredEventId ?? null);
+    } catch (e: any) {
+      setNotice({ type: 'error', text: e.message });
+    }
+  }, []);
+
+  useEffect(() => {
+    loadList();
+  }, [loadList]);
+
   const load = useCallback(async () => {
+    if (!eventId) return;
     setLoading(true);
     setNotice(null);
+    setProblems([]);
     try {
       const data = await api('webinar-get', { query: { eventId } });
       setExists(!!data.exists);
       setRegistrants(data.registrations ?? []);
+      if (!data.exists) {
+        setF(blankForm(isAdmin));
+        setApproval(isAdmin ? 'approved' : 'draft');
+        setReviewNote('');
+      }
       if (data.exists) {
         const p = data.public ?? {};
         const q = data.private ?? {};
+        setApproval((p.approval as Approval) ?? 'approved');
+        setReviewNote(p.reviewNote ?? '');
         setF({
+          hostName: p.hostName ?? '',
+          hostTitle: p.hostTitle ?? '',
+          hostBio: p.hostBio ?? '',
+          hostPhoto: p.hostPhoto ?? '',
+          about: p.about ?? '',
+          outcomesText: Array.isArray(p.outcomes) ? p.outcomes.join('\n') : '',
           title: p.title ?? DEFAULT_TITLE,
           subtitle: p.subtitle ?? DEFAULT_SUBTITLE,
           localStart: p.startsAt ? utcIsoToZonedLocal(p.startsAt, p.timezone || 'UTC') : '',
@@ -143,11 +222,32 @@ export const WebinarAdmin = () => {
     } finally {
       setLoading(false);
     }
-  }, [eventId]);
+  }, [eventId, isAdmin]);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    if (eventId && !isNewLocal) load();
+  }, [load, eventId, isNewLocal]);
+
+  const startNew = () => {
+    const suffix = Math.random().toString(36).slice(2, 6);
+    setIdSuffix(suffix);
+    setIdIsAuto(true);
+    setIsNewLocal(true);
+    setEventId(`webinar-${suffix}`);
+    setExists(false);
+    setRegistrants([]);
+    setApproval(isAdmin ? 'approved' : 'draft');
+    setReviewNote('');
+    setProblems([]);
+    setNotice(null);
+    setF(blankForm(isAdmin));
+    setDirty(false);
+  };
+
+  const openEvent = (id: string) => {
+    setIsNewLocal(false);
+    setEventId(id);
+  };
 
   const startsAtUtc = useMemo(() => {
     if (!f.localStart) return null;
@@ -194,12 +294,53 @@ export const WebinarAdmin = () => {
             replayAvailable: f.replayAvailable,
             capacity: f.capacity ? Number(f.capacity) : null,
             agenda,
+            hostName: f.hostName,
+            hostTitle: f.hostTitle,
+            hostBio: f.hostBio,
+            hostPhoto: f.hostPhoto,
+            about: f.about,
+            outcomes: f.outcomesText.split('\n').map((x) => x.trim()).filter(Boolean),
           },
           private: { meetUrl: f.meetUrl, replayUrl: f.replayUrl, worksheetUrl: f.worksheetUrl, calendarEventId: f.calendarEventId },
         },
       });
+      setIsNewLocal(false);
       await load();
-      return 'Saved. The public page reflects these settings immediately. Reminders already scheduled are unchanged until you reschedule them.';
+      await loadList();
+      return isAdmin
+        ? 'Saved. The public page reflects these settings immediately. Reminders already scheduled are unchanged until you reschedule them.'
+        : 'Saved. Your webinar is still private. When it is ready, press "Send for approval".';
+    });
+
+  const submit = () =>
+    run('submit', async () => {
+      if (dirty && !window.confirm('You have unsaved changes. Sending uses the SAVED details. Continue anyway?')) return 'Cancelled.';
+      try {
+        await api('webinar-submit', { method: 'POST', body: { eventId } });
+      } catch (e: any) {
+        if (Array.isArray(e.data?.problems)) setProblems(e.data.problems);
+        throw e;
+      }
+      await load();
+      await loadList();
+      return 'Sent for approval. The academy will review it; you will get an email when it is approved or if changes are needed.';
+    });
+
+  const review = (decision: 'approve' | 'decline') =>
+    run('review', async () => {
+      if (decision === 'decline' && !declineNote.trim()) throw new Error('Write a short note telling the instructor what to change.');
+      await api('webinar-review', { method: 'POST', body: { eventId, decision, note: declineNote } });
+      setDeclineNote('');
+      await load();
+      await loadList();
+      return decision === 'approve' ? 'Approved. The webinar page is live and the instructor has been emailed.' : 'Declined with your note. The instructor has been emailed.';
+    });
+
+  const feature = (id: string | null) =>
+    run('feature', async () => {
+      await api('webinar-featured-save', { method: 'POST', body: { eventId: id } });
+      await loadList();
+      return id ? 'This webinar is now the one the site features (the /webinar page and the announcement bar).' : 'Restored the default featured webinar.';
     });
 
   const progressText = (t: Json) =>
@@ -310,15 +451,74 @@ export const WebinarAdmin = () => {
 
   return (
     <div className="space-y-10 p-8">
-      <div className="flex flex-wrap items-end gap-3">
-        <div className="min-w-[16rem] flex-1">
-          <label htmlFor="wa-eventId" className={label}>Event ID</label>
-          <input id="wa-eventId" className={field} value={eventId} onChange={(e) => setEventId(e.target.value.toLowerCase())} />
+      {!isAdmin && (
+        <section className="rounded-2xl border border-blue-100 bg-blue-50 p-5 text-sm text-blue-950" aria-label="How webinars work">
+          <p className="font-bold">How it works</p>
+          <ol className="mt-2 list-decimal space-y-1 pl-5">
+            <li>Press <strong>New webinar</strong> and fill in the details, your bio and the date.</li>
+            <li>Press <strong>Send for approval</strong>. It stays private until the academy approves it.</li>
+            <li>Once approved it has its own page. Open registration, then share the link.</li>
+            <li>Registrants appear below. Email them updates and reminders, and mark who attended.</li>
+          </ol>
+        </section>
+      )}
+
+      {/* Your webinars */}
+      <section className="space-y-3" aria-labelledby="wa-list">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h3 id="wa-list" className="text-xl font-bold text-slate-900">{isAdmin ? 'All webinars' : 'Your webinars'}</h3>
+          <Button onClick={startNew} className="rounded-xl bg-blue-900"><Plus className="h-4 w-4" /> New webinar</Button>
         </div>
-        <Button variant="outline" onClick={load} disabled={loading} className="rounded-xl">
-          {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />} Load
-        </Button>
-      </div>
+        {isAdmin && events.some((e) => e.approval === 'pending') && (
+          <p className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm font-semibold text-amber-950" role="status">
+            {events.filter((e) => e.approval === 'pending').length} webinar(s) waiting for your approval.
+          </p>
+        )}
+        <div className="overflow-x-auto rounded-xl border border-slate-200">
+          <table className="w-full min-w-[40rem] text-left text-sm">
+            <thead className="bg-slate-50 text-xs uppercase tracking-wider text-slate-500">
+              <tr>
+                {['Webinar', 'When', 'Status', ...(isAdmin ? ['Run by'] : []), ''].map((h) => (
+                  <th key={h || 'x'} scope="col" className="px-4 py-3 font-bold">{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {events.length === 0 && (
+                <tr><td colSpan={isAdmin ? 5 : 4} className="px-4 py-6 text-center text-slate-500">{isAdmin ? 'No webinars yet.' : 'You have no webinars yet. Press "New webinar" to start one.'}</td></tr>
+              )}
+              {events.map((e) => (
+                <tr key={e.id} className={e.id === eventId && !isNewLocal ? 'bg-blue-50/60' : ''}>
+                  <td className="px-4 py-3 font-medium text-slate-900">
+                    {e.title || e.id}
+                    {featuredId === e.id && <span className="ml-2 inline-flex items-center gap-1 rounded-full bg-gold-100 px-2 py-0.5 text-xs font-bold text-amber-900"><Star className="h-3 w-3" aria-hidden="true" /> Featured</span>}
+                  </td>
+                  <td className="px-4 py-3 text-slate-700">{e.startsAt ? formatEventWhen(e.startsAt, e.timezone) : 'Date not set'}</td>
+                  <td className="px-4 py-3"><span className={`rounded-full px-2.5 py-1 text-xs font-bold ${APPROVAL_STYLE[e.approval]}`}>{APPROVAL_LABEL[e.approval]}</span></td>
+                  {isAdmin && <td className="px-4 py-3 text-slate-700">{e.ownerName || e.hostName || 'Admin'}</td>}
+                  <td className="px-4 py-3 text-right"><Button variant="outline" size="sm" onClick={() => openEvent(e.id)} className="rounded-lg">Open</Button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {isAdmin && (
+          <div className="flex flex-wrap items-end gap-3 pt-1">
+            <div className="min-w-[16rem] flex-1">
+              <label htmlFor="wa-eventId" className={label}>Open a webinar by ID</label>
+              <input id="wa-eventId" className={field} value={eventId} onChange={(e) => { setIsNewLocal(false); setEventId(e.target.value.toLowerCase()); }} />
+            </div>
+            <Button variant="outline" onClick={load} disabled={loading} className="rounded-xl">
+              {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />} Load
+            </Button>
+          </div>
+        )}
+      </section>
+
+      {isAdmin && <InviteInstructor />}
+
+      {!eventId && <p className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700">Open a webinar above, or press <strong>New webinar</strong>.</p>}
+      {eventId && <>
 
       {notice && (
         <div role="status" className={`flex items-start gap-3 rounded-xl border p-4 text-sm ${notice.type === 'success' ? 'border-green-200 bg-green-50 text-green-900' : 'border-red-200 bg-red-50 text-red-900'}`}>
@@ -329,9 +529,72 @@ export const WebinarAdmin = () => {
       {busy && progress && <p className="text-sm text-slate-600">Working… {progress}</p>}
       {!exists && (
         <p className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
-          This event doesn't exist yet. Fill in the details below and press <strong>Save event</strong> to create it. Until it exists,
-          the public page shows "Registration isn't open yet".
+          {isNewLocal
+            ? <>This webinar is not saved yet. Fill in the details below and press <strong>Save event</strong>.</>
+            : <>This event doesn't exist yet. Fill in the details below and press <strong>Save event</strong> to create it. Until it exists, the public page shows "Registration isn't open yet".</>}
         </p>
+      )}
+
+      {/* Approval and the public link */}
+      {exists && (
+        <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5" aria-labelledby="wa-approval" data-testid="approval-panel">
+          <h3 id="wa-approval" className="text-lg font-bold text-slate-900">
+            Status: <span className={`ml-1 rounded-full px-2.5 py-1 text-sm ${APPROVAL_STYLE[approval]}`}>{APPROVAL_LABEL[approval]}</span>
+          </h3>
+          {approval === 'approved' ? (
+            <p className="text-sm text-slate-700">
+              Public page: <a className="font-semibold text-blue-900 underline" href={`/webinar/${eventId}`} target="_blank" rel="noreferrer">{window.location.origin}/webinar/{eventId}</a>
+            </p>
+          ) : (
+            <p className="text-sm text-slate-700">{isAdmin ? 'Only you and the instructor can see this webinar.' : 'Only you and the academy admin can see this webinar.'} It has no public page yet.</p>
+          )}
+          {approval === 'declined' && reviewNote && <p className="rounded-xl bg-red-50 p-3 text-sm text-red-900"><strong>Changes requested:</strong> {reviewNote}</p>}
+          {problems.length > 0 && (
+            <ul className="list-disc rounded-xl bg-amber-50 p-3 pl-8 text-sm text-amber-950">{problems.map((p) => <li key={p}>{p}</li>)}</ul>
+          )}
+
+          {!isAdmin && (approval === 'draft' || approval === 'declined') && (
+            <div className="flex flex-wrap items-center gap-3">
+              <Button onClick={submit} disabled={!!busy || dirty} className="rounded-xl bg-green-700 hover:bg-green-800">
+                {busy === 'submit' && <Loader2 className="h-4 w-4 animate-spin" />} Send for approval
+              </Button>
+              {dirty && <span className="text-sm text-slate-600">Save your changes first.</span>}
+            </div>
+          )}
+          {!isAdmin && approval === 'pending' && <p className="text-sm font-semibold text-amber-900">Sent. The academy will review it. Editing it now takes it back to draft.</p>}
+
+          {isAdmin && approval === 'pending' && (
+            <div className="space-y-3 rounded-xl bg-amber-50 p-4">
+              <p className="text-sm font-semibold text-amber-950">Review this webinar, then approve it or send it back with a note.</p>
+              <div>
+                <label htmlFor="wa-decline" className={label}>Note to the instructor (required to decline)</label>
+                <textarea id="wa-decline" rows={2} maxLength={500} className={field} value={declineNote} onChange={(e) => setDeclineNote(e.target.value)} />
+              </div>
+              <div className="flex flex-wrap gap-3">
+                <Button onClick={() => review('approve')} disabled={!!busy} className="rounded-xl bg-green-700 hover:bg-green-800">
+                  {busy === 'review' && <Loader2 className="h-4 w-4 animate-spin" />} Approve and publish
+                </Button>
+                <Button variant="outline" onClick={() => review('decline')} disabled={!!busy} className="rounded-xl">Decline with note</Button>
+              </div>
+            </div>
+          )}
+
+          {isAdmin && approval === 'approved' && (
+            <div className="flex flex-wrap items-center gap-3">
+              {featuredId === eventId ? (
+                <>
+                  <span className="inline-flex items-center gap-1 text-sm font-bold text-amber-900"><Star className="h-4 w-4" aria-hidden="true" /> This is the featured webinar</span>
+                  <Button variant="outline" size="sm" onClick={() => feature(null)} disabled={!!busy} className="rounded-lg">Go back to the default</Button>
+                </>
+              ) : (
+                <Button variant="outline" onClick={() => feature(eventId)} disabled={!!busy || isNewLocal} className="rounded-xl">
+                  <Star className="h-4 w-4" aria-hidden="true" /> Feature on the site
+                </Button>
+              )}
+              <p className="text-xs text-slate-500">The featured webinar is the one on the /webinar page and in the announcement bar at the top of the site.</p>
+            </div>
+          )}
+        </section>
       )}
 
       {/* Event settings */}
@@ -346,6 +609,35 @@ export const WebinarAdmin = () => {
             <label htmlFor="wa-subtitle" className={label}>Subtitle</label>
             <input id="wa-subtitle" className={field} value={f.subtitle} onChange={(e) => update({ subtitle: e.target.value })} />
           </div>
+          <div className="md:col-span-2">
+            <label htmlFor="wa-about" className={label}>About this session{isAdmin ? ' (used on instructor pages; leave empty for the original webinar)' : ''}</label>
+            <textarea id="wa-about" rows={5} maxLength={1500} className={field} value={f.about} onChange={(e) => update({ about: e.target.value })} />
+            <p className="mt-1 text-xs text-slate-500">What the session is about and who it is for. A blank line starts a new paragraph. {f.about.length}/1500</p>
+          </div>
+          <div className="md:col-span-2">
+            <label htmlFor="wa-outcomes" className={label}>What attendees take away (one per line, up to 6)</label>
+            <textarea id="wa-outcomes" rows={4} className={field} value={f.outcomesText} onChange={(e) => update({ outcomesText: e.target.value })} />
+          </div>
+          <fieldset className="grid gap-5 rounded-xl border border-slate-200 p-4 md:col-span-2 md:grid-cols-2">
+            <legend className="px-2 text-sm font-bold text-slate-900">Host (shown on the page and used to sign emails)</legend>
+            <div>
+              <label htmlFor="wa-host-name" className={label}>Host name</label>
+              <input id="wa-host-name" className={field} maxLength={80} value={f.hostName} onChange={(e) => update({ hostName: e.target.value })} />
+            </div>
+            <div>
+              <label htmlFor="wa-host-title" className={label}>Title / role</label>
+              <input id="wa-host-title" className={field} maxLength={120} value={f.hostTitle} onChange={(e) => update({ hostTitle: e.target.value })} />
+            </div>
+            <div className="md:col-span-2">
+              <label htmlFor="wa-host-bio" className={label}>Short bio</label>
+              <textarea id="wa-host-bio" rows={4} maxLength={1200} className={field} value={f.hostBio} onChange={(e) => update({ hostBio: e.target.value })} />
+            </div>
+            <div className="md:col-span-2">
+              <label htmlFor="wa-host-photo" className={label}>Photo link (optional, https://)</label>
+              <input id="wa-host-photo" className={field} maxLength={500} placeholder="https://…" value={f.hostPhoto} onChange={(e) => update({ hostPhoto: e.target.value })} />
+              <p className="mt-1 text-xs text-slate-500">Without a photo, the page shows the host's initials.</p>
+            </div>
+          </fieldset>
           <div>
             <label htmlFor="wa-start" className={label}>Start (local time in the time zone →)</label>
             <input id="wa-start" type="datetime-local" className={field} value={f.localStart} onChange={(e) => update({ localStart: e.target.value })} />
@@ -448,7 +740,7 @@ export const WebinarAdmin = () => {
               <option value="preview">Before the webinar: what we'll cover</option>
               <option value="update">Updated details (date, time or link changed)</option>
               <option value="followup-thanks">After the webinar: thank you (+ replay)</option>
-              <option value="followup-pathways">Follow-up: learning pathways (promotional, opted-in only)</option>
+              {isAdmin && <option value="followup-pathways">Follow-up: learning pathways (promotional, opted-in only)</option>}
               <option value="custom">Write your own message</option>
             </select>
           </div>
@@ -486,7 +778,7 @@ export const WebinarAdmin = () => {
                   ['registrants', 'Registered participants (event information)'],
                   ['registrants+waitlist', 'Registered participants and waitlist sign-ups (event information)'],
                   ['promotional', 'Opted-in registrants only (promotional: an unsubscribe link is added)'],
-                ] as const).map(([value, text]) => (
+                ] as const).filter(([value]) => isAdmin || value !== 'promotional').map(([value, text]) => (
                   <label key={value} className="flex items-start gap-2 py-0.5 text-sm text-slate-700">
                     <input type="radio" name="wa-c-audience" className="mt-1" checked={cAudience === value} onChange={() => setCAudience(value)} />
                     <span>{text}</span>
@@ -588,6 +880,54 @@ export const WebinarAdmin = () => {
           </table>
         </div>
       </section>
+      </>}
     </div>
   );
 };
+
+/** Admin: invite someone to become an instructor. They get an email with a link to choose their own password. */
+function InviteInstructor() {
+  const [email, setEmail] = useState('');
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const send = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const r = await api('invite-instructor', { method: 'POST', body: { email, displayName: name } });
+      setMsg({
+        type: 'success',
+        text: `${r.created ? 'Account created' : 'Existing account found'} and set as an instructor${r.role === 'ADMIN' ? ' (they are already an admin, so that stays)' : ''}. ${r.emailed ? 'An invitation email was sent.' : 'The invitation email could not be sent: ask them to sign in at /instructor.'}`,
+      });
+      setEmail('');
+      setName('');
+    } catch (e: any) {
+      setMsg({ type: 'error', text: e.message });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="space-y-3 rounded-2xl border border-slate-200 p-5" aria-labelledby="wa-invite">
+      <h3 id="wa-invite" className="flex items-center gap-2 text-lg font-bold text-slate-900"><UserPlus className="h-5 w-5" aria-hidden="true" /> Invite an instructor</h3>
+      <p className="text-sm text-slate-600">
+        They can create and run their own webinars and see who registers for them. Each webinar stays private until you approve it. They choose their own password from the email.
+      </p>
+      <div className="grid gap-3 md:grid-cols-[1fr_1fr_auto] md:items-end">
+        <div>
+          <label htmlFor="wa-inv-name" className={label}>Name</label>
+          <input id="wa-inv-name" className={field} value={name} onChange={(e) => setName(e.target.value)} />
+        </div>
+        <div>
+          <label htmlFor="wa-inv-email" className={label}>Email</label>
+          <input id="wa-inv-email" type="email" className={field} value={email} onChange={(e) => setEmail(e.target.value)} />
+        </div>
+        <Button onClick={send} disabled={busy || !email.trim() || !name.trim()} className="rounded-xl bg-blue-900">
+          {busy && <Loader2 className="h-4 w-4 animate-spin" />} Send invitation
+        </Button>
+      </div>
+      {msg && <p role="status" className={`text-sm ${msg.type === 'success' ? 'text-green-800' : 'text-red-800'}`}>{msg.text}</p>}
+    </section>
+  );
+}

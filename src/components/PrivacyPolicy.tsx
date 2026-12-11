@@ -86,6 +86,11 @@ export const PrivacyPolicy = () => {
           includes an unsubscribe link. Unsubscribing stops promotional emails but not essential messages about a webinar you
           registered for.
         </P>
+        <P>
+          Some webinars are run by guest instructors. If you register for one, the instructor running that webinar can see
+          your name, email address and attendance for that webinar only, and may email you about it. They cannot see your
+          registrations for other webinars or your course activity.
+        </P>
 
         <H2>Who we share it with</H2>
         <P>We use trusted service providers to operate the site. They process data on our behalf:</P>

@@ -7,7 +7,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { auth } from '../firebase';
 import { signOut } from 'firebase/auth';
 import { AuthModal } from './AuthModal';
-import { useWebinarConfig } from '../hooks/useWebinarConfig';
+import { useFeaturedWebinar } from '../hooks/useFeaturedWebinar';
 import { ANNOUNCEMENT_HREF, NAV_HREF, announcementFor, showsAnnouncementOn } from '../lib/webinarAnnouncement';
 
 const DISMISS_KEY = 'mll_webinar_bar_dismissed';
@@ -28,7 +28,7 @@ export const Navbar = () => {
   const onDarkHero = pathname === '/webinar';
 
   // Announce the webinar only while it is real (see webinarAnnouncement.ts). Dismissal lasts for this tab session.
-  const webinar = useWebinarConfig();
+  const webinar = useFeaturedWebinar().state;
   const announcement = announcementFor(webinar.config);
   const [barDismissed, setBarDismissed] = useState(wasDismissed);
   const barVisible = !!announcement && !barDismissed && showsAnnouncementOn(pathname);

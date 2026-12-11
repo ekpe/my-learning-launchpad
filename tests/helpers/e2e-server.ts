@@ -30,9 +30,13 @@ const { courses } = await import("../../src/data/courses.ts");
 const { lookupCertificate } = await import("../../api/_lib/certificate.ts");
 const webinarLib = await import("../../api/_lib/webinar.ts");
 const webinarAdmin = await import("../../api/_lib/webinar-admin.ts");
+const { INSTRUCTOR_RESOURCES } = await import("../../api/_lib/webinar-access.ts");
 const resendMock = installResendMock();
-const WEBINAR_OPS: Record<string, (b: any) => Promise<{ status: number; body: Record<string, unknown> }>> = {
+const WEBINAR_OPS: Record<string, (b: any, actor: any) => Promise<{ status: number; body: Record<string, unknown> }>> = {
   "webinar-save": webinarAdmin.saveWebinar,
+  "webinar-submit": webinarAdmin.submitWebinar,
+  "webinar-review": webinarAdmin.reviewWebinar,
+  "webinar-featured-save": webinarAdmin.saveFeatured,
   "webinar-reschedule": webinarAdmin.rescheduleReminders,
   "webinar-broadcast": webinarAdmin.broadcast,
   "webinar-custom": webinarAdmin.sendCustom,
@@ -42,8 +46,10 @@ const WEBINAR_OPS: Record<string, (b: any) => Promise<{ status: number; body: Re
 
 // ── accounts (local fake only) ───────────────────────────────────────────────
 const PASSWORD = "e2e-local-only-1";
-const ACCOUNTS: Record<string, { email: string; displayName: string; role: "ADMIN" | "STUDENT" }> = {
+const ACCOUNTS: Record<string, { email: string; displayName: string; role: "ADMIN" | "STUDENT" | "INSTRUCTOR" }> = {
   admin1: { email: "admin@e2e.test", displayName: "E2E Admin", role: "ADMIN" },
+  instr1: { email: "ines@e2e.test", displayName: "Ines Instructor", role: "INSTRUCTOR" },
+  instr2: { email: "ivan@e2e.test", displayName: "Ivan Instructor", role: "INSTRUCTOR" },
   learner1: { email: "learner@e2e.test", displayName: "Lena Learner", role: "STUDENT" },
   legacy1: { email: "legacy@e2e.test", displayName: "Leo Legacy", role: "STUDENT" },
   partial1: { email: "partial@e2e.test", displayName: "Pia Partial", role: "STUDENT" },
@@ -164,7 +170,8 @@ function allowed(op: Op, col: string, id: string, uid: string | null, existing: 
       if (op === "create") return valid;
       return valid && existing?.userId === uid && existing?.courseId === next.courseId;
     }
-    case "webinars": return op === "get" || op === "list";
+    case "webinars": return (op === "get" || op === "list") && ((existing?.approval ?? "approved") === "approved");
+    case "siteSettings": return op === "get";
     case "analytics": case "leads": return op === "create";
     case "forumPosts": return op === "get" || op === "list" ? !!uid : op === "create" && !!uid;
     default: return false;
@@ -279,18 +286,25 @@ app.post("/__fs", (req, res) => {
 app.all("/api/admin", async (req, res) => {
   const uid = authUid(req);
   if (!uid) return send(res, 401, { error: "Unauthorized: missing Bearer token" });
-  if (!isAdminUid(uid)) return send(res, 403, { error: "Forbidden: admin only" });
+  const role = uid ? ((db.raw("users", uid) as any)?.role as string | undefined) : undefined;
+  if (role !== "ADMIN" && role !== "INSTRUCTOR") return send(res, 403, { error: "Forbidden: admin only" });
+  const actor = { uid: uid!, role: role as "ADMIN" | "INSTRUCTOR", email: (db.raw("users", uid!) as any)?.email, name: (db.raw("users", uid!) as any)?.displayName };
   const resource = String(req.query.resource ?? "");
+  if (role !== "ADMIN" && !INSTRUCTOR_RESOURCES.has(resource)) return send(res, 403, { error: "Forbidden: Admin access required" });
   const stampFn = () => ({ isEqual: () => false }); // the fake db turns this into a server timestamp
   try {
     // Vercel rejects request bodies over ~4.5 MB before the function runs (plain-text error, not JSON).
     if (resource === "upload" && Number(req.headers["content-length"] ?? 0) > 4_500_000) return res.status(413).type("text").send("FUNCTION_PAYLOAD_TOO_LARGE");
     if (resource === "webinar-get" && req.method === "GET") {
-      const out = await webinarAdmin.getWebinar(req.query);
+      const out = await webinarAdmin.getWebinar(req.query, actor);
+      return send(res, out.status, out.body);
+    }
+    if (resource === "webinar-list" && req.method === "GET") {
+      const out = await webinarAdmin.listWebinars({}, actor);
       return send(res, out.status, out.body);
     }
     if (WEBINAR_OPS[resource] && req.method === "POST") {
-      const out = await WEBINAR_OPS[resource](req.body);
+      const out = await WEBINAR_OPS[resource](req.body, actor);
       return send(res, out.status, out.body);
     }
     if (resource === "upload") return send(res, 200, { url: `https://media.e2e-test.example.com/uploads/${Date.now()}.mp4`, filename: "upload.mp4" });

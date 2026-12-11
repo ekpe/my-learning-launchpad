@@ -14,8 +14,37 @@ import {
   Loader2
 } from 'lucide-react';
 import { Button } from './ui/Button';
+import { WebinarAdmin } from './admin/WebinarAdmin';
+import { usePageMeta } from '../hooks/usePageMeta';
+import { useAuth } from '../contexts/AuthContext';
 
+/** Instructors land on their webinars first; the course overview is the second tab. */
 export const InstructorDashboard = () => {
+  const [tab, setTab] = useState<'webinars' | 'courses'>('webinars');
+  const { profile } = useAuth();
+  usePageMeta({ title: 'Instructor | MyLearningLaunchpad', description: 'Instructor tools.', path: '/instructor', noindex: true });
+  const tabClass = (active: boolean) =>
+    `rounded-full px-5 py-2 text-sm font-bold transition-colors ${active ? 'bg-blue-900 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}`;
+  return (
+    <div className="mx-auto max-w-7xl px-6 pb-20 pt-32">
+      <h1 className="mb-2 text-4xl font-bold text-slate-900">Instructor</h1>
+      <p className="mb-6 text-slate-600">Run your webinars, and see how learners are doing.</p>
+      <div role="tablist" aria-label="Instructor sections" className="mb-6 flex gap-2">
+        <button role="tab" aria-selected={tab === 'webinars'} className={tabClass(tab === 'webinars')} onClick={() => setTab('webinars')}>Webinars</button>
+        <button role="tab" aria-selected={tab === 'courses'} className={tabClass(tab === 'courses')} onClick={() => setTab('courses')}>Courses</button>
+      </div>
+      {tab === 'webinars' ? (
+        <div className="rounded-3xl border border-slate-100 bg-white shadow-sm" role="tabpanel">
+          <WebinarAdmin role={profile?.role === 'ADMIN' ? 'ADMIN' : 'INSTRUCTOR'} />
+        </div>
+      ) : (
+        <CourseOverview />
+      )}
+    </div>
+  );
+};
+
+const CourseOverview = () => {
   const [enrollments, setEnrollments] = useState<any[]>([]);
   const [userProfiles, setUserProfiles] = useState<Record<string, any>>({});
   const [loading, setLoading] = useState(true);
@@ -27,17 +56,22 @@ export const InstructorDashboard = () => {
     const unsubscribeEnrollments = onSnapshot(enrollmentsQuery, (snapshot) => {
       const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
       setEnrollments(data);
-    });
+    }, () => setEnrollments([]));
 
     // Fetch all user profiles to map names
     const fetchProfiles = async () => {
-      const profilesSnapshot = await getDocs(collection(db, 'users'));
-      const profiles: Record<string, any> = {};
-      profilesSnapshot.forEach(doc => {
-        profiles[doc.id] = doc.data();
-      });
-      setUserProfiles(profiles);
-      setLoading(false);
+      try {
+        const profilesSnapshot = await getDocs(collection(db, 'users'));
+        const profiles: Record<string, any> = {};
+        profilesSnapshot.forEach(doc => {
+          profiles[doc.id] = doc.data();
+        });
+        setUserProfiles(profiles);
+      } catch {
+        // Not every account may read every profile; show what we can instead of spinning forever.
+      } finally {
+        setLoading(false);
+      }
     };
 
     fetchProfiles();
@@ -74,11 +108,7 @@ export const InstructorDashboard = () => {
   }
 
   return (
-    <div className="pt-32 pb-20 px-6 max-w-7xl mx-auto">
-      <div className="mb-12">
-        <h1 className="text-4xl font-bold text-slate-900 mb-2">Instructor Dashboard</h1>
-        <p className="text-slate-600">Overview of student progress and course performance.</p>
-      </div>
+    <div>
 
       {/* Stats Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-12">

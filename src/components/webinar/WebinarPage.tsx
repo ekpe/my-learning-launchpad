@@ -212,8 +212,8 @@ const OUTCOMES: { title: string; body: string; Icon: LucideIcon }[] = [
   { title: 'Define Your Next Step', body: 'Leave with a practical direction for your AI leadership journey.', Icon: TrendingUp },
 ];
 
-export const WebinarPage = () => {
-  const state = useWebinarConfig(DEFAULT_EVENT_ID);
+export const WebinarPage = ({ eventId = DEFAULT_EVENT_ID }: { eventId?: string }) => {
+  const state = useWebinarConfig(eventId);
   const config = state.config;
   const mode = config ? formModeFor(config) : null;
   const heroCtaRef = useRef<HTMLAnchorElement>(null);
@@ -228,8 +228,8 @@ export const WebinarPage = () => {
 
   useEffect(() => {
     captureAttribution();
-    trackWebinar('webinar_page_view', { event_id: DEFAULT_EVENT_ID }, DEFAULT_EVENT_ID);
-  }, []);
+    trackWebinar('webinar_page_view', { event_id: eventId }, eventId);
+  }, [eventId]);
 
   const ctaLabel = ctaLabelFor(mode ?? 'unavailable');
   const flagship = courses.find((c) => c.id === FLAGSHIP_COURSE_ID);
@@ -440,7 +440,7 @@ export const WebinarPage = () => {
                   <Link
                     to={withAttribution(`/course/${c!.id}`, 'webinar_page_journey')}
                     onClick={() =>
-                      trackWebinar(isFree ? 'free_course_click' : 'paid_course_click', { event_id: DEFAULT_EVENT_ID, course_id: c!.id, placement: 'journey' })
+                      trackWebinar(isFree ? 'free_course_click' : 'paid_course_click', { event_id: eventId, course_id: c!.id, placement: 'journey' })
                     }
                     className={`group relative flex h-full flex-col rounded-xl border p-4 transition-colors hover:border-gold-400 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${
                       isFree ? 'border-gold-500/80 bg-navy-800' : 'border-white/15 bg-navy-800/50'
@@ -516,7 +516,7 @@ export const WebinarPage = () => {
                 The free self-paced course is open any time.{' '}
                 <Link
                   to={withAttribution(`/course/${FLAGSHIP_COURSE_ID}`, 'webinar_page_closed')}
-                  onClick={() => trackWebinar('free_course_click', { event_id: DEFAULT_EVENT_ID, course_id: FLAGSHIP_COURSE_ID, placement: 'closed' })}
+                  onClick={() => trackWebinar('free_course_click', { event_id: eventId, course_id: FLAGSHIP_COURSE_ID, placement: 'closed' })}
                   className="font-semibold text-navy-900 underline underline-offset-2"
                 >
                   Explore AI Strategy for Leaders

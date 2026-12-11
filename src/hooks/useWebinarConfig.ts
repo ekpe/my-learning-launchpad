@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { db } from '../firebase';
-import { DEFAULT_EVENT_ID, normalizeWebinar, type WebinarConfig } from '../config/webinar';
+import { DEFAULT_EVENT_ID, isApprovedWebinar, normalizeWebinar, type WebinarConfig } from '../config/webinar';
 
 export type WebinarConfigState =
   | { status: 'loading'; config: null }
@@ -15,7 +15,7 @@ export type WebinarConfigState =
  * Firestore rules haven't been deployed. In both cases the page does not
  * invent a schedule and does not offer a registration form.
  */
-export function useWebinarConfig(eventId: string = DEFAULT_EVENT_ID): WebinarConfigState {
+export function useWebinarConfig(eventId: string | null = DEFAULT_EVENT_ID): WebinarConfigState {
   const [state, setState] = useState<WebinarConfigState>({ status: 'loading', config: null });
 
   useEffect(() => {
@@ -45,11 +45,13 @@ export function useWebinarConfig(eventId: string = DEFAULT_EVENT_ID): WebinarCon
       }
     }
     setState({ status: 'loading', config: null });
+    if (!eventId) return; // nothing to load yet (e.g. still finding out which webinar is featured)
     return onSnapshot(
       doc(db, 'webinars', eventId),
       (snap) => {
+        // Drafts and webinars awaiting approval are never shown, even if they could be read.
         setState(
-          snap.exists()
+          snap.exists() && isApprovedWebinar(snap.data())
             ? { status: 'ready', config: normalizeWebinar(eventId, snap.data()) }
             : { status: 'missing', config: null }
         );

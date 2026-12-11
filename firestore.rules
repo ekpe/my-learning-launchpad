@@ -215,7 +215,15 @@ service cloud.firestore {
     // All writes happen server-side (Admin SDK via /api/admin), so clients can never write.
     // webinarPrivate (Google Meet link), webinarRegistrations (attendee data) and
     // webinarRateLimits are server-only and fall through to the default deny below.
+    // A webinar run by an instructor is private (draft / pending / declined) until an admin approves it.
+    // Webinars that predate instructors have no `approval` field and stay public.
     match /webinars/{eventId} {
+      allow read: if resource.data.get('approval', 'approved') == 'approved';
+      allow write: if false;
+    }
+
+    // Site-wide settings (which webinar the site features). Public to read, written only by the server.
+    match /siteSettings/{docId} {
       allow read: if true;
       allow write: if false;
     }

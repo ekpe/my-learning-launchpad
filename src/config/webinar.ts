@@ -44,11 +44,31 @@ export interface WebinarConfig {
   webinarStatus: WebinarStatus;
   replayAvailable: boolean;
   agenda: AgendaItem[];
+  /** False when the event has no agenda of its own and the built-in default is being used. */
+  agendaIsCustom: boolean;
+  /** Instructor-run webinars carry their own host and description; the original webinar leaves these empty. */
+  hostName: string;
+  hostTitle: string;
+  hostBio: string;
+  hostPhoto: string;
+  about: string;
+  outcomes: string[];
+  /** Anything other than "approved" is private (see api/_lib/webinar-access.ts). */
+  approval: string;
 }
+
+/** True once an admin has approved it. Webinars that predate instructors have no field and count as approved. */
+export const isApprovedWebinar = (data: { approval?: unknown } | null | undefined) =>
+  !data || data.approval === undefined || data.approval === 'approved';
 
 export const DEFAULT_TITLE = 'Leading in the Age of AI: From Hype to Strategy';
 export const DEFAULT_SUBTITLE =
   'What Every Leader Needs to Know About Generative AI, AI Agents, and the Future of Work';
+
+const str = (v: unknown) => (typeof v === 'string' ? v : '');
+
+/** An instructor-run webinar has its own host; it gets the generic page instead of the original webinar's. */
+export const hasOwnHost = (c: Pick<WebinarConfig, 'hostName'>) => c.hostName.trim() !== '';
 
 export function normalizeWebinar(id: string, data: Record<string, any>): WebinarConfig {
   const agenda: AgendaItem[] = Array.isArray(data.agenda)
@@ -67,6 +87,14 @@ export function normalizeWebinar(id: string, data: Record<string, any>): Webinar
     webinarStatus: ['scheduled', 'live', 'completed', 'cancelled'].includes(data.webinarStatus) ? data.webinarStatus : 'scheduled',
     replayAvailable: data.replayAvailable === true,
     agenda: agenda.length ? agenda : DEFAULT_AGENDA,
+    agendaIsCustom: agenda.length > 0,
+    hostName: str(data.hostName),
+    hostTitle: str(data.hostTitle),
+    hostBio: str(data.hostBio),
+    hostPhoto: typeof data.hostPhoto === 'string' && data.hostPhoto.startsWith('https://') ? data.hostPhoto : '',
+    about: str(data.about),
+    outcomes: Array.isArray(data.outcomes) ? data.outcomes.filter((o: unknown) => typeof o === 'string' && o.trim()) : [],
+    approval: typeof data.approval === 'string' ? data.approval : 'approved',
   };
 }
 

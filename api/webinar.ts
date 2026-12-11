@@ -61,7 +61,8 @@ async function register(req: VercelRequest, res: VercelResponse) {
   }
 
   const event = await loadEvent(eventId);
-  if (!event) return res.status(404).json({ error: "This webinar could not be found.", code: "not_found" });
+  // A draft or pending instructor webinar does not exist as far as the public is concerned.
+  if (!event || (event.approval && event.approval !== "approved")) return res.status(404).json({ error: "This webinar could not be found.", code: "not_found" });
   if (event.registrationStatus === "closed" || event.webinarStatus === "cancelled" || event.webinarStatus === "completed") {
     return res.status(409).json({ error: "Registration for this webinar is closed.", code: "closed" });
   }

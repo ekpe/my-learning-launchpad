@@ -86,6 +86,28 @@ Title, subtitle, date/start time + time zone, duration, registration status (Ope
 (Scheduled / Live / Completed / Cancelled), capacity (only if a real limit exists), agenda, Meet URL, Calendar event ID (reference
 only), replay URL and the “replay confirmed” flag. Course CTA targets are the existing `/course/:id` pages.
 
+## Instructors, approval and the featured webinar
+
+- **Invite an instructor** (Admin → Webinars → "Invite an instructor"): creates the account if needed, sets the role to INSTRUCTOR
+  (never lowers an admin) and emails a link so they choose their own password. They sign in and open **Instructor → Webinars**.
+- **An instructor can only**: create and edit their own webinars, send them for approval, see their own registrants, email them
+  (confirmation-style updates, reminders, thank-you, custom messages to registrants) and mark attendance. They cannot send
+  promotional messages or the "learning pathways" follow-up, and cannot see anyone else's webinars. The server enforces this
+  (`INSTRUCTOR_RESOURCES` in `api/_lib/webinar-access.ts`); everything else in `/api/admin` stays admin-only.
+- **Approval**: an instructor's webinar is a private draft (`approval: draft`). "Send for approval" → `pending` and emails
+  `ADMIN_EMAIL`. The admin approves (live, owner emailed) or declines with a note (owner emailed, can fix and resubmit).
+  Editing a pending webinar returns it to draft. Webinars with no `approval` field (all existing ones) stay public.
+  Unapproved webinars are unreadable by the public (Firestore rules) and refuse registrations (server).
+  Once approved, an instructor's later edits go live immediately; the admin can see the change in the list.
+- **Per-webinar page**: `/webinar/<id>`. Webinars with a host name use the general page (hero, about, takeaways, agenda if any, host
+  card, registration); the original webinar keeps its dedicated page. Emails for an instructor's webinar are signed by the host
+  and replies go to the instructor's email.
+- **Featured webinar** (replaces the `VITE_WEBINAR_EVENT_ID` build setting): Admin → Webinars → open an approved webinar →
+  "Feature on the site". It drives `/webinar` and the announcement bar (stored in `siteSettings/webinar`). "Go back to the
+  default" falls back to `VITE_WEBINAR_EVENT_ID` / `leading-ai-hype-to-strategy`.
+- Share previews (Open Graph) for `/webinar/<id>` pages are the generic site preview; only `/webinar` is pre-rendered.
+- Deploying requires publishing the updated `firestore.rules` (`firebase deploy --only firestore:rules`).
+
 ## Emails
 
 | # | Template | How it is sent | Audience |

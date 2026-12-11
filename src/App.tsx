@@ -25,7 +25,7 @@ import { InstructorDashboard } from './components/InstructorDashboard';
 import { AdminDashboard } from './components/AdminDashboard';
 import { Certificate } from './components/Certificate';
 import { VerifyCertificate } from './components/VerifyCertificate';
-import { WebinarPage } from './components/webinar/WebinarPage';
+import { WebinarRoute } from './components/webinar/WebinarRoute';
 import { WebinarThankYou } from './components/webinar/WebinarThankYou';
 import { PrivacyPolicy } from './components/PrivacyPolicy';
 import { ConsentBanner } from './components/ConsentBanner';
@@ -271,7 +271,8 @@ export default function App() {
             <Navbar />
             <Routes>
               <Route path="/" element={<HomePage />} />
-              <Route path="/webinar" element={<WebinarPage />} />
+              <Route path="/webinar" element={<WebinarRoute />} />
+              <Route path="/webinar/:eventId" element={<WebinarRoute />} />
               <Route path="/webinar/thank-you" element={<WebinarThankYou />} />
               <Route path="/privacy" element={<PrivacyPolicy />} />
               <Route path="/verify/:certificateId" element={<VerifyCertificate />} />

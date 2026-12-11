@@ -2,7 +2,8 @@ import React from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { AlertCircle, ArrowRight, CalendarPlus, CheckCircle2, Download } from 'lucide-react';
 import { buildIcs, formatEventWhen, googleCalendarUrl } from '../../../api/_lib/webinar-shared';
-import { DEFAULT_EVENT_ID, FLAGSHIP_COURSE_ID, SITE_CONTACT_EMAIL } from '../../config/webinar';
+import { FLAGSHIP_COURSE_ID, SITE_CONTACT_EMAIL } from '../../config/webinar';
+import { useFeaturedEventId } from '../../hooks/useFeaturedWebinar';
 import { useWebinarConfig } from '../../hooks/useWebinarConfig';
 import { usePageMeta } from '../../hooks/usePageMeta';
 import { withAttribution } from '../../services/attribution';
@@ -27,7 +28,8 @@ export const WebinarThankYou = () => {
   const location = useLocation();
   const nav = (location.state ?? null) as ThankYouState | null;
   const registered = !!nav?.mode;
-  const { config } = useWebinarConfig(nav?.eventId || DEFAULT_EVENT_ID);
+  const featuredId = useFeaturedEventId();
+  const { config } = useWebinarConfig(nav?.eventId || featuredId);
 
   usePageMeta({
     title: registered ? "You're Registered | MyLearningLaunchpad" : 'Webinar registration | MyLearningLaunchpad',

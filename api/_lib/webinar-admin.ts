@@ -19,6 +19,15 @@ import {
 } from "./webinar.js";
 import { createHash } from "node:crypto";
 import { EMAIL_RE } from "./webinar-shared.js";
+import {
+  ADMIN_ACTOR,
+  INSTRUCTOR_TEMPLATES,
+  approvalOf,
+  canManage,
+  cleanHostFields,
+  submissionProblems,
+  type Actor,
+} from "./webinar-access.js";
 
 /**
  * Bulk admin operations for webinar registrants. Resend allows ~2 requests per
@@ -61,10 +70,52 @@ function validTimeZone(tz: unknown): tz is string {
 
 const iso = (v: any): string | null => (v && typeof v.toDate === "function" ? v.toDate().toISOString() : null);
 
+/**
+ * Instructors may only act on their own webinars. Returns an error result to send back, or null when allowed.
+ * A webinar that is not theirs is reported as "not found" so its existence is not revealed.
+ */
+async function denyUnlessOwner(actor: Actor, eventId: string): Promise<Result | null> {
+  if (actor.role === "ADMIN") return null;
+  const snap = await getDb().collection("webinars").doc(eventId).get();
+  if (!snap.exists || !canManage(actor, snap.data())) return fail(404, "Webinar not found");
+  return null;
+}
+
+const FEATURED_DOC = ["siteSettings", "webinar"] as const;
+
+/** The webinars this person manages (all of them for an admin), newest first, for the picker. */
+export async function listWebinars(_body: any, actor: Actor = ADMIN_ACTOR): Promise<Result> {
+  let q: FirebaseFirestore.Query = getDb().collection("webinars");
+  if (actor.role !== "ADMIN") q = q.where("ownerId", "==", actor.uid);
+  const snap = await q.limit(200).get();
+  const featured = (await getDb().collection(FEATURED_DOC[0]).doc(FEATURED_DOC[1]).get()).data()?.featuredEventId ?? null;
+  const events = snap.docs
+    .map((d) => {
+      const p: any = d.data();
+      return {
+        id: d.id,
+        title: p.title ?? "",
+        startsAt: p.startsAt ?? null,
+        timezone: p.timezone ?? "UTC",
+        registrationStatus: p.registrationStatus ?? "waitlist",
+        webinarStatus: p.webinarStatus ?? "scheduled",
+        approval: approvalOf(p),
+        reviewNote: p.reviewNote ?? "",
+        ownerId: p.ownerId ?? null,
+        ownerName: p.ownerName ?? "",
+        hostName: p.hostName ?? "",
+      };
+    })
+    .sort((a, b) => String(b.startsAt ?? "9999").localeCompare(String(a.startsAt ?? "9999")));
+  return { status: 200, body: { events, featuredEventId: featured } };
+}
+
 /** Event config (public + private) and its registrants, for the admin tab. */
-export async function getWebinar(query: any): Promise<Result> {
+export async function getWebinar(query: any, actor: Actor = ADMIN_ACTOR): Promise<Result> {
   const eventId = query.eventId;
   if (!validEventId(eventId)) return fail(400, "eventId is required");
+  const denied = await denyUnlessOwner(actor, eventId);
+  if (denied) return denied;
   const [pub, priv] = await Promise.all([
     getDb().collection("webinars").doc(eventId).get(),
     getDb().collection("webinarPrivate").doc(eventId).get(),
@@ -96,10 +147,17 @@ export async function getWebinar(query: any): Promise<Result> {
 }
 
 /** Validates and saves the public + private halves of an event. */
-export async function saveWebinar(body: any): Promise<Result> {
+export async function saveWebinar(body: any, actor: Actor = ADMIN_ACTOR): Promise<Result> {
   if (!validEventId(body.eventId)) return fail(400, "eventId must be lowercase letters, numbers and hyphens");
   const p = body.public ?? {};
   const q = body.private ?? {};
+
+  const existing = await getDb().collection("webinars").doc(body.eventId).get();
+  const isNew = !existing.exists;
+  if (actor.role !== "ADMIN" && !isNew && !canManage(actor, existing.data())) return fail(404, "Webinar not found");
+
+  const host = cleanHostFields(p);
+  if (host.ok === false) return fail(400, host.error);
 
   const startsAt = p.startsAt ? String(p.startsAt) : null;
   if (startsAt && Number.isNaN(new Date(startsAt).getTime())) return fail(400, "startsAt is not a valid date");
@@ -143,6 +201,14 @@ export async function saveWebinar(body: any): Promise<Result> {
       capacity,
       platform: "Google Meet",
       agenda,
+      ...host.fields,
+      // An instructor's webinar starts as a private draft they own. Admin-created webinars keep today's behaviour
+      // (no approval field = public). Nobody can change ownership or approval through this call.
+      ...(isNew && actor.role === "INSTRUCTOR"
+        ? { ownerId: actor.uid, ownerName: actor.name ?? "", approval: "draft", createdAt: FieldValue.serverTimestamp() }
+        : {}),
+      // Editing a webinar that is waiting for review takes it back to draft, so what was reviewed is what goes live.
+      ...(actor.role === "INSTRUCTOR" && !isNew && approvalOf(existing.data()) === "pending" ? { approval: "draft" } : {}),
       updatedAt: FieldValue.serverTimestamp(),
     },
     { merge: true }
@@ -153,16 +219,100 @@ export async function saveWebinar(body: any): Promise<Result> {
       replayUrl: q.replayUrl ? String(q.replayUrl) : "",
       worksheetUrl: q.worksheetUrl ? String(q.worksheetUrl) : "",
       calendarEventId: String(q.calendarEventId ?? "").trim().slice(0, 200),
+      ...(isNew && actor.role === "INSTRUCTOR" && actor.email ? { ownerEmail: actor.email } : {}),
       updatedAt: FieldValue.serverTimestamp(),
     },
     { merge: true }
   );
-  return { status: 200, body: { success: true } };
+  return { status: 200, body: { success: true, approval: approvalOf((await getDb().collection("webinars").doc(body.eventId).get()).data()) } };
+}
+
+const SITE_ORIGIN = () => (process.env.SITE_URL || process.env.APP_URL || "https://www.mylearninglaunchpad.com").replace(/\/$/, "");
+
+/** Best-effort notice by email; never blocks or fails the action it follows. */
+async function notify(to: string | undefined, subject: string, text: string): Promise<boolean> {
+  if (!to) return false;
+  try {
+    const resend = await getResend();
+    if (!resend) return false;
+    const r = await sendRendered(resend, to, { subject, text, html: `<p>${escapeHtmlLite(text).replace(/\n/g, "<br/>")}</p>` });
+    return !!r.id;
+  } catch {
+    return false;
+  }
+}
+const escapeHtmlLite = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/** Instructor sends a finished draft for review. */
+export async function submitWebinar(body: any, actor: Actor = ADMIN_ACTOR): Promise<Result> {
+  if (!validEventId(body.eventId)) return fail(400, "eventId is required");
+  const denied = await denyUnlessOwner(actor, body.eventId);
+  if (denied) return denied;
+  const ref = getDb().collection("webinars").doc(body.eventId);
+  const snap = await ref.get();
+  if (!snap.exists) return fail(404, "Webinar not found");
+  const pub: any = snap.data();
+  const state = approvalOf(pub);
+  if (state === "approved") return fail(409, "This webinar is already approved and live.");
+  if (state === "pending") return fail(409, "This webinar is already waiting for approval.");
+  const problems = submissionProblems(pub);
+  if (problems.length) return { status: 400, body: { error: "Finish these before sending it for approval.", problems } };
+  await ref.set({ approval: "pending", submittedAt: FieldValue.serverTimestamp(), reviewNote: "", updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+  await notify(
+    process.env.ADMIN_EMAIL,
+    `Webinar waiting for approval: ${pub.title}`,
+    `${pub.ownerName || "An instructor"} has sent a webinar for approval.\n\n${pub.title}\n\nReview it in Admin → Webinars: ${SITE_ORIGIN()}/admin`
+  );
+  return { status: 200, body: { success: true, approval: "pending" } };
+}
+
+/** Admin approves (publishes) or declines a submitted webinar. */
+export async function reviewWebinar(body: any, actor: Actor = ADMIN_ACTOR): Promise<Result> {
+  if (actor.role !== "ADMIN") return fail(403, "Only an admin can approve webinars.");
+  if (!validEventId(body.eventId)) return fail(400, "eventId is required");
+  if (body.decision !== "approve" && body.decision !== "decline") return fail(400, 'decision must be "approve" or "decline"');
+  const note = typeof body.note === "string" ? body.note.trim().slice(0, 500) : "";
+  if (body.decision === "decline" && !note) return fail(400, "Tell the instructor what to change (a short note is required when declining).");
+  const ref = getDb().collection("webinars").doc(body.eventId);
+  const snap = await ref.get();
+  if (!snap.exists) return fail(404, "Webinar not found");
+  const pub: any = snap.data();
+  if (approvalOf(pub) !== "pending") return fail(409, "Only a webinar that is waiting for approval can be reviewed.");
+  const approved = body.decision === "approve";
+  await ref.set(
+    { approval: approved ? "approved" : "declined", reviewNote: approved ? "" : note, reviewedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() },
+    { merge: true }
+  );
+  const owner = (await getDb().collection("webinarPrivate").doc(body.eventId).get()).data()?.ownerEmail as string | undefined;
+  await notify(
+    owner,
+    approved ? `Your webinar is approved: ${pub.title}` : `Changes needed for your webinar: ${pub.title}`,
+    approved
+      ? `Your webinar "${pub.title}" is approved. Its page is live at ${SITE_ORIGIN()}/webinar/${body.eventId}\n\nOpen registration and share the link when you are ready.`
+      : `Your webinar "${pub.title}" needs changes before it can go live.\n\n${note}\n\nUpdate it and send it for approval again: ${SITE_ORIGIN()}/instructor`
+  );
+  return { status: 200, body: { success: true, approval: approved ? "approved" : "declined" } };
+}
+
+/** Admin chooses which webinar the site's /webinar page and announcement bar show. null restores the default. */
+export async function saveFeatured(body: any, actor: Actor = ADMIN_ACTOR): Promise<Result> {
+  if (actor.role !== "ADMIN") return fail(403, "Only an admin can choose the featured webinar.");
+  const id = body.eventId;
+  if (id !== null && !validEventId(id)) return fail(400, "eventId must be a webinar id, or null for the default");
+  if (id !== null) {
+    const snap = await getDb().collection("webinars").doc(id).get();
+    if (!snap.exists) return fail(404, "Webinar not found");
+    if (approvalOf(snap.data()) !== "approved") return fail(409, "Only an approved webinar can be featured.");
+  }
+  await getDb().collection(FEATURED_DOC[0]).doc(FEATURED_DOC[1]).set({ featuredEventId: id, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+  return { status: 200, body: { success: true, featuredEventId: id } };
 }
 
 /** Cancel old reminders and schedule new ones using the event's current date. */
-export async function rescheduleReminders(body: any): Promise<Result> {
+export async function rescheduleReminders(body: any, actor: Actor = ADMIN_ACTOR): Promise<Result> {
   if (!validEventId(body.eventId)) return fail(400, "eventId is required");
+  const denied = await denyUnlessOwner(actor, body.eventId);
+  if (denied) return denied;
   const event = await loadEvent(body.eventId);
   if (!event) return fail(404, "Webinar not found");
   const resend = await getResend();
@@ -214,10 +364,13 @@ const TEMPLATE_KINDS: EmailKind[] = ["preview", "update", "followup-thanks", "fo
 const PROMOTIONAL: EmailKind[] = ["followup-pathways"];
 
 /** Sends (or counts, when dryRun) one of the manual follow-up templates. */
-export async function broadcast(body: any): Promise<Result> {
+export async function broadcast(body: any, actor: Actor = ADMIN_ACTOR): Promise<Result> {
   if (!validEventId(body.eventId)) return fail(400, "eventId is required");
   const template = body.template as EmailKind;
   if (!TEMPLATE_KINDS.includes(template)) return fail(400, `template must be one of ${TEMPLATE_KINDS.join(", ")}`);
+  const denied = await denyUnlessOwner(actor, body.eventId);
+  if (denied) return denied;
+  if (actor.role !== "ADMIN" && !INSTRUCTOR_TEMPLATES.includes(template)) return fail(403, "Only an admin can send this message.");
   const event = await loadEvent(body.eventId);
   if (!event) return fail(404, "Webinar not found");
 
@@ -305,8 +458,11 @@ const httpsUrl = (v: unknown): v is string => {
  *   dryRun:false + confirm:true   sends in resumable batches; each person gets a given message at most once
  * "Once" is keyed on a hash of the message content, so re-running never double-sends but an edited message is a new message.
  */
-export async function sendCustom(body: any): Promise<Result> {
+export async function sendCustom(body: any, actor: Actor = ADMIN_ACTOR): Promise<Result> {
   if (!validEventId(body.eventId)) return fail(400, "eventId is required");
+  const denied = await denyUnlessOwner(actor, body.eventId);
+  if (denied) return denied;
+  if (actor.role !== "ADMIN" && body.audience === "promotional") return fail(403, "Only an admin can send promotional messages.");
   const subject = typeof body.subject === "string" ? body.subject.replace(/[\r\n]+/g, " ").trim() : "";
   const message = typeof body.message === "string" ? body.message.replace(/\r\n/g, "\n").trim() : "";
   if (!subject || subject.length > 120) return fail(400, "Subject is required (up to 120 characters).");
@@ -400,8 +556,10 @@ export async function sendCustom(body: any): Promise<Result> {
 }
 
 /** Pulls the latest delivery event for each stored Resend email id. */
-export async function refreshDelivery(body: any): Promise<Result> {
+export async function refreshDelivery(body: any, actor: Actor = ADMIN_ACTOR): Promise<Result> {
   if (!validEventId(body.eventId)) return fail(400, "eventId is required");
+  const denied = await denyUnlessOwner(actor, body.eventId);
+  if (denied) return denied;
   const resend = await getResend();
   if (!resend) return fail(503, "Email is not configured (RESEND_API_KEY / RESEND_FROM_EMAIL).");
 
@@ -432,8 +590,10 @@ export async function refreshDelivery(body: any): Promise<Result> {
 }
 
 /** Marks registrants as attended from a pasted list of emails (e.g. a Meet attendance report). */
-export async function markAttended(body: any): Promise<Result> {
+export async function markAttended(body: any, actor: Actor = ADMIN_ACTOR): Promise<Result> {
   if (!validEventId(body.eventId)) return fail(400, "eventId is required");
+  const denied = await denyUnlessOwner(actor, body.eventId);
+  if (denied) return denied;
   const raw: unknown[] = Array.isArray(body.emails) ? body.emails : [];
   const emails = [...new Set(raw.filter((e): e is string => typeof e === "string").map((e) => e.trim().toLowerCase()).filter(Boolean))].slice(0, 2000);
   if (!emails.length) return fail(400, "emails is required");

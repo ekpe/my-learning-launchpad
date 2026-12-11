@@ -1,5 +1,6 @@
 import { createHmac, createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { db as realDb, FieldValue } from "./firebase-admin.js";
+import { approvalOf, type Approval } from "./webinar-access.js";
 import {
   addMinutesIso,
   buildIcs,
@@ -55,7 +56,16 @@ export interface WebinarEvent {
   replayUrl: string | null; // private
   /** Optional one-page worksheet for the live session (private: only goes out in emails). */
   worksheetUrl: string | null;
+  /** "approved" for every webinar that predates instructors. Only approved webinars are public or open to registration. */
+  approval?: Approval;
+  /** Who signs the emails. Empty means the academy's founder (the original webinar). */
+  hostName?: string | null;
+  /** Private: where replies to this webinar's emails go, when an instructor runs it. */
+  ownerEmail?: string | null;
 }
+
+export const DEFAULT_SIGN_OFF = "Prof. Ekpe Okorafor";
+export const signOffName = (e: Pick<WebinarEvent, "hostName">) => e.hostName || DEFAULT_SIGN_OFF;
 
 export interface DeliveryState {
   status: string; // sent | scheduled | failed | not_configured | cancelled | skipped
@@ -156,6 +166,9 @@ export async function loadEvent(eventId: string): Promise<WebinarEvent | null> {
     meetUrl: typeof q.meetUrl === "string" && q.meetUrl ? q.meetUrl : null,
     replayUrl: typeof q.replayUrl === "string" && q.replayUrl ? q.replayUrl : null,
     worksheetUrl: typeof q.worksheetUrl === "string" && q.worksheetUrl ? q.worksheetUrl : null,
+    approval: approvalOf(p),
+    hostName: typeof p.hostName === "string" && p.hostName.trim() ? p.hostName.trim() : null,
+    ownerEmail: typeof q.ownerEmail === "string" && q.ownerEmail ? q.ownerEmail : null,
   };
 }
 
@@ -175,6 +188,8 @@ export interface Rendered {
   text: string;
   html: string;
   attachments?: { filename: string; content: string; contentType: string }[];
+  /** Instructor-run webinars send replies to the instructor; others use the academy's contact address. */
+  replyTo?: string;
 }
 
 const NAVY = "#1e3a8a";
@@ -237,11 +252,19 @@ function worksheetText(event: WebinarEvent): string {
 }
 
 export function renderEmail(kind: EmailKind, ctx: EmailContext): Rendered {
+  return withReplyTo(renderEmailBase(kind, ctx), ctx.event);
+}
+
+function withReplyTo(r: Rendered, event: WebinarEvent): Rendered {
+  return event.ownerEmail ? { ...r, replyTo: event.ownerEmail } : r;
+}
+
+function renderEmailBase(kind: EmailKind, ctx: EmailContext): Rendered {
   const { event } = ctx;
   const name = ctx.firstName || "there";
   const when = whenText(event);
   const hi = `<p>Hi ${escapeHtml(name)},</p>`;
-  const sign = `<p style="margin-top:24px">Prof. Ekpe Okorafor<br/><span style="color:#64748b">MyLearningLaunchpad AI Leadership Academy</span></p>`;
+  const sign = `<p style="margin-top:24px">${escapeHtml(signOffName(event))}<br/><span style="color:#64748b">MyLearningLaunchpad AI Leadership Academy</span></p>`;
   const flagship = courseLink(kind, event.id, FLAGSHIP_COURSE_ID);
 
   const calendarDescription = [
@@ -273,7 +296,7 @@ export function renderEmail(kind: EmailKind, ctx: EmailContext): Rendered {
   switch (kind) {
     case "confirmation": {
       if (!event.startsAt) {
-        const text = `Hi ${name},\n\nYou're on the list for "${event.title}". We haven't confirmed the date yet; we'll email you as soon as it's set. Registering does not commit you to anything.\n\nQuestions? ${contactEmail()}\n\nProf. Ekpe Okorafor\nMyLearningLaunchpad AI Leadership Academy`;
+        const text = `Hi ${name},\n\nYou're on the list for "${event.title}". We haven't confirmed the date yet; we'll email you as soon as it's set. Registering does not commit you to anything.\n\nQuestions? ${contactEmail()}\n\n${signOffName(event)}\nMyLearningLaunchpad AI Leadership Academy`;
         const html = wrap(
           `<h1 style="font-size:22px;margin:0 0 12px">You're on the list</h1>${hi}<p>Thanks for your interest in <strong>${escapeHtml(event.title)}</strong>. The date isn't confirmed yet. We'll email you as soon as it's set, and there's nothing else you need to do.</p>${sign}`,
           ctx,
@@ -289,7 +312,7 @@ export function renderEmail(kind: EmailKind, ctx: EmailContext): Rendered {
         description: calendarDescription,
         location: event.meetUrl ?? "Online (Google Meet)",
       });
-      const text = `Hi ${name},\n\nYou're registered for "${event.title}".\n\nWhen: ${when}\nLength: ${event.durationMinutes} minutes, live online\nJoin: ${joinText(event)}\n${worksheetText(event)}\nAdd to your calendar: ${calendarLink}\n(An invitation file is also attached.)\n\nQuestions? ${contactEmail()}\n\nProf. Ekpe Okorafor\nMyLearningLaunchpad AI Leadership Academy`;
+      const text = `Hi ${name},\n\nYou're registered for "${event.title}".\n\nWhen: ${when}\nLength: ${event.durationMinutes} minutes, live online\nJoin: ${joinText(event)}\n${worksheetText(event)}\nAdd to your calendar: ${calendarLink}\n(An invitation file is also attached.)\n\nQuestions? ${contactEmail()}\n\n${signOffName(event)}\nMyLearningLaunchpad AI Leadership Academy`;
       const html = wrap(
         `<h1 style="font-size:22px;margin:0 0 12px">You're registered</h1>${hi}<p>Your seat is reserved for <strong>${escapeHtml(event.title)}</strong>.</p>${detailsBlock(schedule())}${worksheetHtml(event)}<p>On the day, open the Google Meet link above a few minutes before the start. You don't need to install anything or create an account.</p>${button("Add to Google Calendar", calendarLink as string)}<p style="color:#64748b;font-size:14px">An .ics invitation is attached for other calendar apps. Please keep this email, since it contains your joining link.</p>${sign}`,
         ctx,
@@ -311,7 +334,7 @@ export function renderEmail(kind: EmailKind, ctx: EmailContext): Rendered {
         "Why human judgment, oversight and accountability stay central",
         "A practical next step for your AI leadership journey",
       ];
-      const text = `Hi ${name},\n\nA quick preview of ${event.title}${when ? ` (${when})` : ""}.\n\nWe'll cover:\n${outcomes.map((o) => `- ${o}`).join("\n")}\n\nNo technical background needed. Bring one workflow or decision from your organization to think about while we talk.\n${event.meetUrl ? `\nJoin: ${event.meetUrl}\n` : ""}${worksheetText(event)}\nProf. Ekpe Okorafor`;
+      const text = `Hi ${name},\n\nA quick preview of ${event.title}${when ? ` (${when})` : ""}.\n\nWe'll cover:\n${outcomes.map((o) => `- ${o}`).join("\n")}\n\nNo technical background needed. Bring one workflow or decision from your organization to think about while we talk.\n${event.meetUrl ? `\nJoin: ${event.meetUrl}\n` : ""}${worksheetText(event)}\n${signOffName(event)}`;
       const html = wrap(
         `<h1 style="font-size:22px;margin:0 0 12px">What we'll cover</h1>${hi}<p>A quick preview of <strong>${escapeHtml(event.title)}</strong>:</p><ul>${outcomes.map((o) => `<li>${escapeHtml(o)}</li>`).join("")}</ul><p>No technical background is needed. Bring one workflow or decision from your organization to think about while we talk.</p>${when ? detailsBlock(schedule()) : ""}${worksheetHtml(event)}${sign}`,
         ctx,
@@ -324,7 +347,7 @@ export function renderEmail(kind: EmailKind, ctx: EmailContext): Rendered {
     case "reminder1": {
       const lead = kind === "reminder24" ? "starts in about 24 hours" : "starts in about 1 hour";
       const subject = kind === "reminder24" ? `Tomorrow: ${event.title}` : `Starting soon: ${event.title}`;
-      const text = `Hi ${name},\n\nA reminder that "${event.title}" ${lead}.\n\nWhen: ${when}\nJoin: ${joinText(event)}\n${worksheetText(event)}\nProf. Ekpe Okorafor`;
+      const text = `Hi ${name},\n\nA reminder that "${event.title}" ${lead}.\n\nWhen: ${when}\nJoin: ${joinText(event)}\n${worksheetText(event)}\n${signOffName(event)}`;
       const html = wrap(
         `<h1 style="font-size:22px;margin:0 0 12px">${kind === "reminder24" ? "See you tomorrow" : "Starting in about an hour"}</h1>${hi}<p><strong>${escapeHtml(event.title)}</strong> ${lead}.</p>${detailsBlock(schedule())}${event.meetUrl ? button("Join on Google Meet", event.meetUrl) : ""}${worksheetHtml(event)}${sign}`,
         ctx,
@@ -334,7 +357,7 @@ export function renderEmail(kind: EmailKind, ctx: EmailContext): Rendered {
     }
 
     case "update": {
-      const text = `Hi ${name},\n\nThe details for "${event.title}" have been updated.\n\nWhen: ${when ?? "To be confirmed"}\nJoin: ${joinText(event)}\n${worksheetText(event)}\nYour earlier reminders have been replaced with the new timing. Questions? ${contactEmail()}\n\nProf. Ekpe Okorafor`;
+      const text = `Hi ${name},\n\nThe details for "${event.title}" have been updated.\n\nWhen: ${when ?? "To be confirmed"}\nJoin: ${joinText(event)}\n${worksheetText(event)}\nYour earlier reminders have been replaced with the new timing. Questions? ${contactEmail()}\n\n${signOffName(event)}`;
       const html = wrap(
         `<h1 style="font-size:22px;margin:0 0 12px">Updated webinar details</h1>${hi}<p>The details for <strong>${escapeHtml(event.title)}</strong> have changed. Please use the information below.</p>${detailsBlock(when ? schedule() : [["When", "To be confirmed"]])}${calendarLink ? button("Add updated time to Google Calendar", calendarLink as string) : ""}${worksheetHtml(event)}${sign}`,
         ctx,
@@ -346,7 +369,7 @@ export function renderEmail(kind: EmailKind, ctx: EmailContext): Rendered {
     case "followup-thanks": {
       const recap = ctx.recap?.length ? ctx.recap : [];
       const promo = ctx.marketingOptIn;
-      const text = `Hi ${name},\n\nThank you for joining "${event.title}".\n${recap.length ? `\nKey takeaways:\n${recap.map((r) => `- ${r}`).join("\n")}\n` : ""}${event.replayUrl ? `\nReplay: ${event.replayUrl}\n` : ""}${promo ? `\nA good next step is the free self-paced course, AI Strategy for Leaders: ${flagship}\n` : ""}\nProf. Ekpe Okorafor`;
+      const text = `Hi ${name},\n\nThank you for joining "${event.title}".\n${recap.length ? `\nKey takeaways:\n${recap.map((r) => `- ${r}`).join("\n")}\n` : ""}${event.replayUrl ? `\nReplay: ${event.replayUrl}\n` : ""}${promo ? `\nA good next step is the free self-paced course, AI Strategy for Leaders: ${flagship}\n` : ""}\n${signOffName(event)}`;
       const html = wrap(
         `<h1 style="font-size:22px;margin:0 0 12px">Thank you for joining</h1>${hi}<p>Thank you for spending the time with us at <strong>${escapeHtml(event.title)}</strong>.</p>${recap.length ? `<p><strong>Key takeaways</strong></p><ul>${recap.map((r) => `<li>${escapeHtml(r)}</li>`).join("")}</ul>` : ""}${event.replayUrl ? button("Watch the replay", event.replayUrl) : ""}${promo ? `<p>If you'd like to keep going, the free, self-paced course <strong>AI Strategy for Leaders</strong> turns these ideas into a practical 90-day action plan.</p>${button("Enroll in the Free AI Strategy for Leaders Course", flagship)}` : ""}${sign}`,
         ctx,
@@ -357,7 +380,7 @@ export function renderEmail(kind: EmailKind, ctx: EmailContext): Rendered {
 
     case "followup-pathways": {
       const paths = PATHWAY_COURSES.map((c) => ({ ...c, url: courseLink(kind, event.id, c.id) }));
-      const text = `Hi ${name},\n\nWhere to go next with the MyLearningLaunchpad AI Leadership Academy.\n\nStart here (free): AI Strategy for Leaders\n${flagship}\n\nGo deeper:\n${paths.map((p) => `- ${p.title}: ${p.url}`).join("\n")}\n\nProf. Ekpe Okorafor${ctx.unsubscribeUrl ? `\n\nUnsubscribe: ${ctx.unsubscribeUrl}` : ""}`;
+      const text = `Hi ${name},\n\nWhere to go next with the MyLearningLaunchpad AI Leadership Academy.\n\nStart here (free): AI Strategy for Leaders\n${flagship}\n\nGo deeper:\n${paths.map((p) => `- ${p.title}: ${p.url}`).join("\n")}\n\n${signOffName(event)}${ctx.unsubscribeUrl ? `\n\nUnsubscribe: ${ctx.unsubscribeUrl}` : ""}`;
       const html = wrap(
         `<h1 style="font-size:22px;margin:0 0 12px">Your AI leadership learning pathways</h1>${hi}<p>Start with the free foundation, then go deeper where it's useful for you.</p>${button("Free: AI Strategy for Leaders", flagship)}<p><strong>Go deeper</strong></p><ul>${paths.map((p) => `<li style="margin-bottom:8px"><a href="${escapeHtml(p.url)}" style="color:${NAVY}">${escapeHtml(p.title)}</a></li>`).join("")}</ul>${sign}`,
         ctx,
@@ -392,6 +415,10 @@ export function linkifyEscaped(text: string): string {
 }
 
 export function renderCustom(ctx: EmailContext, msg: CustomMessage): Rendered {
+  return withReplyTo(renderCustomBase(ctx, msg), ctx.event);
+}
+
+function renderCustomBase(ctx: EmailContext, msg: CustomMessage): Rendered {
   const { event } = ctx;
   const name = ctx.firstName || "there";
   const when = whenText(event);
@@ -410,10 +437,10 @@ export function renderCustom(ctx: EmailContext, msg: CustomMessage): Rendered {
     `Hi ${name},\n\n${paragraphs.join("\n\n")}` +
     (msg.buttonLabel && msg.buttonUrl ? `\n\n${msg.buttonLabel}: ${msg.buttonUrl}` : "") +
     (msg.includeDetails && when ? `\n\nWhen: ${when}\nJoin: ${joinText(event)}${worksheetText(event)}` : "") +
-    `\n\nProf. Ekpe Okorafor${unsub}`;
+    `\n\n${signOffName(event)}${unsub}`;
 
   const html = wrap(
-    `<p>Hi ${escapeHtml(name)},</p>${body}${cta}${details}<p style="margin-top:24px">Prof. Ekpe Okorafor<br/><span style="color:#64748b">MyLearningLaunchpad AI Leadership Academy</span></p>`,
+    `<p>Hi ${escapeHtml(name)},</p>${body}${cta}${details}<p style="margin-top:24px">${escapeHtml(signOffName(event))}<br/><span style="color:#64748b">MyLearningLaunchpad AI Leadership Academy</span></p>`,
     ctx,
     msg.promotional
   );
@@ -446,7 +473,7 @@ export async function sendRendered(
     subject: rendered.subject,
     text: rendered.text,
     html: rendered.html,
-    replyTo: contactEmail(),
+    replyTo: rendered.replyTo ?? contactEmail(),
   };
   if (rendered.attachments) payload.attachments = rendered.attachments;
   if (opts.scheduledAt) payload.scheduledAt = opts.scheduledAt;
